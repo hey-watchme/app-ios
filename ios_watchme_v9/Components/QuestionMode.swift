@@ -22,6 +22,8 @@ struct QuestionsEntry: View {
     let subjectId: String?
     var recordedAt: String? = nil
     var scope: String? = nil
+    /// The dashboard asks about the day it shows; the other days' questions wait on their own days.
+    var localDate: String? = nil
     let place: Place
 
     @EnvironmentObject private var subjectManager: SubjectManager
@@ -44,15 +46,16 @@ struct QuestionsEntry: View {
                 .transition(.opacity)
             }
         }
-        .task(id: "\(subjectId ?? "")|\(recordedAt ?? "")|\(scope ?? "")") { await load() }
+        .task(id: "\(subjectId ?? "")|\(recordedAt ?? "")|\(scope ?? "")|\(localDate ?? "")") { await load() }
         // Answered from another entry (a recording's, while this is the dashboard's): read the list again
         .onReceive(NotificationCenter.default.publisher(for: .questionsAnswered)) { _ in Task { await load() } }
         .fullScreenCover(isPresented: $showMode, onDismiss: { Task { await load() } }) {
-            QuestionModeView(questions: questions, showsDate: showsDate)
+            QuestionModeView(questions: questions, showsDate: showsDate,
+                             subjectId: showsDate ? subjectId : nil, day: showsDate ? localDate : nil)
         }
     }
 
-    /// The dashboard gathers the open questions of every day, so each card names its date.
+    /// The dashboard asks about the day it shows and can go on to earlier days, so each card names its date.
     private var showsDate: Bool {
         if case .dashboard = place { return true }
         return false
@@ -97,7 +100,7 @@ struct QuestionsEntry: View {
         // Only owners answer; a view-only member is not asked.
         let isViewer = subjectManager.subjects.first(where: { $0.subjectId.lowercased() == subjectId?.lowercased() })?.isViewer ?? false
         guard let subjectId, !isViewer else { questions = []; return }
-        let found = await QuestionService.open(subjectId: subjectId, recordedAt: recordedAt, scope: scope)
+        let found = await QuestionService.open(subjectId: subjectId, recordedAt: recordedAt, scope: scope, localDate: localDate)
         withAnimation(.easeInOut(duration: 0.25)) { questions = found }
     }
 }
@@ -105,8 +108,15 @@ struct QuestionsEntry: View {
 // MARK: - Question mode
 
 struct QuestionModeView: View {
-    let questions: [FamilyQuestion]
+    @State var questions: [FamilyQuestion]
     var showsDate = false
+    /// On the dashboard: whose questions, and the day they are of. When that day's are done, the
+    /// nearest earlier day with open questions is offered (続けて答える / ここまでにする).
+    var subjectId: String? = nil
+    @State var day: String? = nil
+
+    /// The earlier day's open questions, read when this day's are done.
+    @State private var earlier: [FamilyQuestion] = []
 
     @Environment(\.dismiss) private var dismiss
     @State private var index = 0
@@ -395,11 +405,43 @@ struct QuestionModeView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
-            HStack(spacing: 10) {
-                actionButton("戻る", fill: .darkElevated, text: .white) { back() }
-                actionButton("閉じる", fill: .accentTeal, text: .darkBase) { Task { await finish() } }
+            if let earlierDay = earlier.first?.local_date, sendError == nil {
+                Text("\(FamilyQuestion.dayLabel(earlierDay) ?? "前の日") の確認が \(earlier.count) 件あります。")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.white)
+                HStack(spacing: 10) {
+                    actionButton("ここまでにする", fill: .darkElevated, text: .white) { Task { await finish() } }
+                    actionButton("続けて答える", fill: .accentTeal, text: .darkBase) { Task { await continueEarlier() } }
+                }
+                .disabled(sending)
+            } else {
+                HStack(spacing: 10) {
+                    actionButton("戻る", fill: .darkElevated, text: .white) { back() }
+                    actionButton("閉じる", fill: .accentTeal, text: .darkBase) { Task { await finish() } }
+                }
+                .disabled(sending)
             }
-            .disabled(sending)
+        }
+        .task(id: day) {
+            guard let subjectId, let day else { return }
+            earlier = await QuestionService.earlierDay(subjectId: subjectId, before: day)
+        }
+    }
+
+    /// Send this day's answers, then go on with the earlier day's questions.
+    private func continueEarlier() async {
+        if !answers.isEmpty {
+            await send()
+            guard sendError == nil else { return }
+        }
+        let next = earlier
+        withAnimation {
+            earlier = []
+            questions = next
+            day = next.first?.local_date
+            answers = [:]
+            later = []
+            index = 0
         }
     }
 

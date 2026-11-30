@@ -13,7 +13,8 @@ enum QuestionService {
 
     /// Open questions of a device, newest first. recordedAt narrows them to one recording,
     /// scope to one kind of question (person = about the observed person).
-    static func open(subjectId: String, recordedAt: String? = nil, scope: String? = nil) async -> [FamilyQuestion] {
+    static func open(subjectId: String, recordedAt: String? = nil, scope: String? = nil,
+                     localDate: String? = nil, before: String? = nil) async -> [FamilyQuestion] {
         var query = SupabaseClientManager.shared.client
             .from("questions")
             .select("question_id, subject_id, recorded_at, local_date, scope, kind, prompt, options, context")
@@ -24,6 +25,12 @@ enum QuestionService {
         }
         if let scope {
             query = query.eq("scope", value: scope)
+        }
+        if let localDate {
+            query = query.eq("local_date", value: localDate)
+        }
+        if let before {
+            query = query.lt("local_date", value: before)
         }
         do {
             var questions: [FamilyQuestion] = try await query
@@ -41,6 +48,14 @@ enum QuestionService {
             print("❌ [Questions] Failed to read: \(error)")
             return []
         }
+    }
+
+    /// The open questions of the nearest earlier day that has any (the home asks day by day, and offers
+    /// the day before when a day's questions are done).
+    static func earlierDay(subjectId: String, before localDate: String) async -> [FamilyQuestion] {
+        let earlier = await open(subjectId: subjectId, before: localDate)
+        guard let day = earlier.compactMap(\.local_date).max() else { return [] }
+        return earlier.filter { $0.local_date == day }
     }
 
     private struct SpanRow: Decodable {

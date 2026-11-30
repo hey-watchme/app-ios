@@ -27,7 +27,7 @@ struct FamilyQuestion: Decodable, Identifiable, Equatable {
     let recorded_at: String?
     let local_date: String?
     let scope: String          // recording, day, person
-    let kind: String           // event, raised_voice, listener, day_off
+    let kind: String           // asked (questions-v2); event, raised_voice, listener, day_off (v1)
     let prompt: String
     let options: [Option]
     let context: Context?
@@ -62,7 +62,7 @@ struct FamilyQuestion: Decodable, Identifiable, Equatable {
     }
 
     /// "11/24（月）" from "2026-11-24".
-    private static func dayLabel(_ localDate: String?) -> String? {
+    static func dayLabel(_ localDate: String?) -> String? {
         guard let localDate else { return nil }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ja_JP")

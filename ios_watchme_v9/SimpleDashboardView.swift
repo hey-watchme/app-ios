@@ -162,7 +162,7 @@ struct SimpleDashboardView: View {
                                     .transition(.opacity)
                                 }
                                 // Hidden when none are open
-                                QuestionsEntry(subjectId: subjectManager.selectedSubjectID, place: .dashboard)
+                                QuestionsEntry(subjectId: subjectManager.selectedSubjectID, localDate: localDate, place: .dashboard)
                             }
                             .padding(.horizontal, 20)
 
