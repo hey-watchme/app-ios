@@ -56,33 +56,17 @@ struct SpotDetailView: View {
                         SpotReadingCard(subjectId: spotData.subjectId, recordedAt: recordedAt, reading: reading,
                                         metricsRaw: spotData.metricsRaw)
                         SpotReadingSummaryCard(reading: reading)
-                    }
-                    if let summary = spotData.summary {
+                    } else if let summary = spotData.summary {
+                        // A recording from before the reading (2026-11-27): the old note's summary is all there is
                         contentCard(title: "Summary", content: summary, icon: "text.alignleft")
                     }
 
-                    // 3. In detail: every event with its play button, then the written analysis
+                    // 3. In detail: every event with its play button
                     sectionHeader("詳しく")
 
                     if let recordedAt = spotData.recordedAt {
                         SpotEventsCard(subjectId: spotData.subjectId, recordedAt: recordedAt, localTime: spotData.localTime,
                                        metricsRaw: spotData.metricsRaw, store: eventsStore, part: .list)
-                    }
-
-                    if let sm = spotData.sceneMapping {
-                        sceneMappingCard(sm)
-                    }
-
-                    if let analysis = spotData.analysis, !analysis.isEmpty {
-                        contentCard(title: "Analysis", content: analysis, icon: "brain.head.profile")
-                    }
-
-                    if let behavior = spotData.behavior {
-                        contentCard(title: "Behavior", content: behavior, icon: "figure.walk")
-                    }
-
-                    if let emotion = spotData.emotion, !emotion.isEmpty {
-                        contentCard(title: "Emotion", content: emotion, icon: "face.smiling")
                     }
 
                     // 4. The data: measurements and raw results, folded away at the bottom
@@ -236,6 +220,21 @@ struct SpotDetailView: View {
                     llmModel: spotData.llmModel,
                     recordedAt: spotData.recordedAt
                 )
+
+                // The note the analysis model wrote about a recording until 2026-12-02 (scene, analysis, behavior,
+                // emotion). The reading replaced it; older recordings still have it.
+                if let sm = spotData.sceneMapping {
+                    sceneMappingCard(sm)
+                }
+                if let analysis = spotData.analysis, !analysis.isEmpty {
+                    contentCard(title: "Analysis", content: analysis, icon: "brain.head.profile")
+                }
+                if let behavior = spotData.behavior, !behavior.isEmpty {
+                    contentCard(title: "Behavior", content: behavior, icon: "figure.walk")
+                }
+                if let emotion = spotData.emotion, !emotion.isEmpty {
+                    contentCard(title: "Emotion", content: emotion, icon: "face.smiling")
+                }
 
                 rawAnalysisSection
             }
