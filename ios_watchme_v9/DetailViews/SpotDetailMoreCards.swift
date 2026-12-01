@@ -208,6 +208,9 @@ final class SpotEventsStore: ObservableObject {
         let end_sec: Double
         let actor: String
         let target: String?
+        /// The people's names, when the reading settled the event (events-v6); older rows have the roles only.
+        let actor_name: String?
+        let target_name: String?
         let intensity: String?
         let evidence: String?
         let confidence: String
@@ -244,7 +247,7 @@ final class SpotEventsStore: ObservableObject {
             }
             let rows: [Event] = try await client
                 .from("spot_events")
-                .select("seq, event_type, start_sec, end_sec, actor, target, intensity, evidence, confidence")
+                .select("seq, event_type, start_sec, end_sec, actor, target, actor_name, target_name, intensity, evidence, confidence")
                 .eq("subject_id", value: subjectId)
                 .eq("recorded_at", value: recordedAt)
                 .eq("extractor_version", value: latest.extractor_version)
@@ -475,9 +478,17 @@ struct SpotEventsCard: View {
     }
 
     private func whoText(_ event: Event) -> String {
-        let actor = Self.roleNames[event.actor] ?? event.actor
-        guard let target = event.target else { return actor }
-        return "\(actor) → \(Self.roleNames[target] ?? target)"
+        Self.who(actor: event.actor, actorName: event.actor_name, target: event.target, targetName: event.target_name)
+    }
+
+    /// "母 → 太郎": the names when the reading settled who it is, the role (大人, 本人) where it could not tell.
+    static func who(actor: String, actorName: String?, target: String?, targetName: String?) -> String {
+        func name(_ name: String?, _ role: String) -> String {
+            if let name, !name.isEmpty { return name }
+            return roleNames[role] ?? role
+        }
+        guard let target else { return name(actorName, actor) }
+        return "\(name(actorName, actor)) → \(name(targetName, target))"
     }
 
     /// Local clock time of an event: the recording's local start plus the event's offset.

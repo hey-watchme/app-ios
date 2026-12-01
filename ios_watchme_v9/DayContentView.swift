@@ -71,6 +71,8 @@ struct HomeWhoToWhomCard: View {
         let event_type: String
         let actor: String
         let target: String?
+        let actor_name: String?
+        let target_name: String?
     }
     private struct Pair: Identifiable {
         let who: String
@@ -125,7 +127,7 @@ struct HomeWhoToWhomCard: View {
                 .eq("subject_id", value: subjectId).eq("local_date", value: localDate)
                 .execute().value
             async let rowsTask: [Row] = client.from("spot_events")
-                .select("recorded_at, extractor_version, event_type, actor, target")
+                .select("recorded_at, extractor_version, event_type, actor, target, actor_name, target_name")
                 .eq("subject_id", value: subjectId).eq("local_date", value: localDate)
                 .in("event_type", values: ["reprimand", "conflict", "praise"])
                 .neq("confidence", value: "low")
@@ -138,7 +140,7 @@ struct HomeWhoToWhomCard: View {
             var counts: [String: (who: String, type: String, count: Int)] = [:]
             for row in rows where newest[row.recorded_at] == row.extractor_version {
                 guard let target = row.target else { continue }
-                let who = "\(SpotEventsCard.roleNames[row.actor] ?? row.actor) → \(SpotEventsCard.roleNames[target] ?? target)"
+                let who = SpotEventsCard.who(actor: row.actor, actorName: row.actor_name, target: target, targetName: row.target_name)
                 counts["\(who)-\(row.event_type)", default: (who, row.event_type, 0)].count += 1
             }
             pairs = counts.values.map { Pair(who: $0.who, type: $0.type, count: $0.count) }
