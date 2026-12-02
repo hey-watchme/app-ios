@@ -61,6 +61,8 @@ struct DailyReportView: View {
     }
     @State private var openDay: OpenDay?
     @State private var showSaved = false
+    /// The printable report on the web app (app.hey-watch.me) being shown
+    @State private var webReport: URL?
 
     // Day selected in the chart (local_date). Falls back to the latest day with data.
     @State private var selectedChartDate: String?
@@ -117,6 +119,12 @@ struct DailyReportView: View {
                         .padding(.horizontal, 20)
                 }
 
+                // The monthly reports to print or show a doctor (the web app, platform docs/web.md)
+                if let subjectId = subjectManager.selectedSubjectID {
+                    printableReports(subjectId: subjectId)
+                        .padding(.horizontal, 20)
+                }
+
                 Spacer()
                     .frame(height: 40)
             }
@@ -128,6 +136,9 @@ struct DailyReportView: View {
                     .environmentObject(subjectManager)
                     .environmentObject(dataManager)
             }
+        }
+        .sheet(item: $webReport) { url in
+            SafariSheet(url: url).ignoresSafeArea()
         }
         .sheet(isPresented: $showSaved) {
             if let subjectId = subjectManager.selectedSubjectID {
@@ -370,6 +381,40 @@ struct DailyReportView: View {
             )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// This month and the two before it, each opening its monthly report on the web app.
+    private func printableReports(subjectId: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: "printer")
+                    .foregroundColor(.accentTeal)
+                Text("印刷用の月次レポート")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.white)
+                Spacer()
+                InfoButton(text: "白い A4 のページで、印刷したり、医師にタブレットで見せたりするためのレポートです。\n1 枚目に日ごとの出来事、2 枚目から種類ごとに実際の言葉が並びます。\n開いた画面の共有ボタンから、印刷や PDF の保存ができます。初めて開くときは、アプリと同じアカウントでログインしてください。")
+            }
+            ForEach(WebReport.recentMonths(3), id: \.self) { month in
+                Button {
+                    webReport = WebReport.monthly(subjectId: subjectId, month: month)
+                } label: {
+                    HStack {
+                        Text(WebReport.monthLabel(month))
+                            .font(.system(size: 14))
+                            .foregroundColor(.white)
+                        Spacer()
+                        Image(systemName: "arrow.up.forward.square")
+                            .font(.system(size: 13))
+                            .foregroundColor(Color(white: 0.5))
+                    }
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .detailCard()
     }
 
     private var savedButton: some View {

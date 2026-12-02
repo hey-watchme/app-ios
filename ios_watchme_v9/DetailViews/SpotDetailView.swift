@@ -23,6 +23,8 @@ struct SpotDetailView: View {
     /// Whether the user saved this recording (spot_bookmarks); nil until known or when it cannot be saved.
     @State private var isSaved: Bool?
     @State private var isSaving = false
+    /// This recording's printable report on the web app (app.hey-watch.me), while it is shown
+    @State private var webReport: URL?
     #if DEBUG
     @State private var showsConversationMetrics = false
     #endif
@@ -95,12 +97,26 @@ struct SpotDetailView: View {
                         .disabled(isSaving)
                     }
                 }
+                // The printable report of this recording (white A4 pages, platform docs/web.md)
+                if let recordedAt = spotData.recordedAt, let url = WebReport.recording(subjectId: subjectId, recordedAt: recordedAt) {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button {
+                            webReport = url
+                        } label: {
+                            Image(systemName: "printer")
+                        }
+                        .accessibilityLabel("印刷用のレポート")
+                    }
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     CloseButton {
                         dismiss()
                     }
                     .foregroundColor(.accentTeal)
                 }
+            }
+            .sheet(item: $webReport) { url in
+                SafariSheet(url: url).ignoresSafeArea()
             }
         }
         // This screen opens as a sheet, over the app's own toast layer: show toasts here too,
