@@ -273,7 +273,7 @@ struct SpotDetailView: View {
                     .rotationEffect(.degrees(-90))
                     .frame(width: 72, height: 72)
 
-                Text(String(format: "%.0f", score))
+                Text(score.vibeText(signed: false))
                     .font(.system(size: 22, weight: .bold, design: .rounded))
                     .foregroundColor(.white)
             }

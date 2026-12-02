@@ -31,7 +31,7 @@ struct ModernHeroGaugeView: View {
     
     private var gaugeLabel: String {
         guard dashboardSummary != nil else { return "--" }
-        return String(format: "%.0f", vibeScore)
+        return vibeScore.vibeText(signed: false)
     }
     
     private var insightTitle: String {

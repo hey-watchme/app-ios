@@ -271,7 +271,7 @@ struct HomeRecordingCard: View {
                             SkeletonRectangle(height: 18, width: 34)
                                 .clipShape(Capsule())
                         } else if let score = block.vibeScore {
-                            Text(String(format: "%@%.0f", score >= 0 ? "+" : "", score))
+                            Text(score.vibeText())
                                 .contentTransition(.numericText(value: score))
                                 .font(.system(size: 12, weight: .bold, design: .rounded))
                                 .foregroundColor(Color.vibeScoreColor(for: score))

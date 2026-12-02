@@ -64,7 +64,7 @@ struct LatestSpotCard: View {
                 .foregroundColor(Color(white: 0.6))
 
             if let score = timeBlock.vibeScore {
-                Text(String(format: "%@%.0f", score >= 0 ? "+" : "", score))
+                Text(score.vibeText())
                     .font(.system(size: 13, weight: .bold, design: .rounded))
                     .foregroundColor(timeBlock.scoreColor)
             }

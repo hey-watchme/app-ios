@@ -649,7 +649,7 @@ struct SpotAnalysisCard: View {
 
                 if let score = timeBlock.vibeScore {
                     HStack(spacing: 6) {
-                        Text(String(format: "%@%.0f", score >= 0 ? "+" : "", score))
+                        Text(score.vibeText())
                             .font(.system(size: 13, weight: .bold, design: .rounded))
                             .foregroundColor(timeBlock.scoreColor)
                     }

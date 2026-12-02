@@ -211,3 +211,12 @@ extension Color {
         }
     }
 }
+
+extension Double {
+    /// A Vibe score as shown: rounded to a whole number first, so -0.5 is "0", not "-0".
+    /// signed: "+12" / "-3" / "0" (the score chips); unsigned: "12" / "-3" / "0" (the day's gauge).
+    func vibeText(signed: Bool = true) -> String {
+        let n = Int(self.rounded())
+        return signed && n > 0 ? "+\(n)" : "\(n)"
+    }
+}

@@ -104,7 +104,7 @@ struct SavedRecordingsView: View {
             Spacer(minLength: 8)
             if let vibe = spot.vibeScore {
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(String(format: "%.0f", vibe))
+                    Text(vibe.vibeText(signed: false))
                         .font(.system(size: 17, weight: .bold, design: .rounded))
                         .foregroundColor(Color.vibeScoreColor(for: vibe))
                     Text("Vibe")
