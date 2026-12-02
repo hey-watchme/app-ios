@@ -2,7 +2,7 @@
 //  WebReport.swift
 //  ios_watchme_v9
 //
-//  The printable reports on the family web app (app.hey-watch.me, platform docs/web.md): white A4 pages made to
+//  The printable reports on the users' report screens (app.hey-watch.me, platform docs/web.md): white A4 pages made to
 //  be printed or read on a tablet next to a doctor. Opened in an in-app Safari view, whose share button prints
 //  or saves a PDF. The site has its own sign-in (the same account); the view keeps it for the next time.
 //
