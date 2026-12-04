@@ -147,6 +147,12 @@ enum SegmentWords {
         "other": "その他",
     ]
 
+    /// Stamps for the bodily sounds on the chart
+    static let bodyStamps = [
+        "cough": "😷", "sneeze": "🤧", "throat_clearing": "🗣️", "hiccup": "😮", "sniffing": "👃", "yawn": "🥱",
+        "burp": "😮‍💨",
+    ]
+
     static func color(_ mood: String) -> Color {
         switch mood {
         case "warm": return Color(red: 0.03, green: 0.74, blue: 0.73)
@@ -188,7 +194,7 @@ struct SpotSegmentsCard: View {
     @State private var onlyMarked = true
 
     private typealias Segment = SpotSegmentsStore.Segment
-    private static let chartHeight: CGFloat = 300
+    private static let chartHeight: CGFloat = 250
     private static let reach: CGFloat = 86      // the tallest bar, each way
     private static let middle: CGFloat = 118
     private static let inset: CGFloat = 4
@@ -230,7 +236,7 @@ struct SpotSegmentsCard: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    toggle("話題", isOn: $showsTopics)
+                    toggle("スタンプ", isOn: $showsTopics)
                     if let subjectName, !subjectName.isEmpty {
                         toggle("\(subjectName)が関わるものだけ", isOn: $onlySubject)
                     }
@@ -253,13 +259,33 @@ struct SpotSegmentsCard: View {
             if let pickedBin {
                 let from = Double(pickedBin) * step
                 let inBin = shown.filter { $0.start_sec >= from && $0.start_sec < from + step }
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("\(SegmentWords.clock(from))〜（\(inBin.count)件）")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(Color(white: 0.6))
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 8) {
+                        Text("選択中")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(.darkBase)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(Color.accentTeal))
+                        Text("\(SegmentWords.clock(from))〜\(SegmentWords.clock(from + step - 1))・\(inBin.count)件")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(.white)
+                        Spacer()
+                        Button {
+                            self.pickedBin = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 18))
+                                .foregroundColor(Color(white: 0.5))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("選択を外す")
+                    }
                     ForEach(inBin) { row($0) }
                 }
-                .padding(.top, 4)
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.05)))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.accentTeal.opacity(0.6), lineWidth: 1))
             }
         }
         .detailCard()
@@ -309,6 +335,14 @@ struct SpotSegmentsCard: View {
             shape.closeSubpath()
             context.fill(shape, with: .color(.white.opacity(0.10)))
         }
+        // Voice without words (songs, vocal play, shrieks), which the wave above does not hold: a violet haze
+        for window in store.run?.track ?? [] {
+            guard window.sounds.contains(where: { $0.sound != "speech" && (!onlySubject || involves($0.who)) }) else { continue }
+            let left = x(window.start_sec, width)
+            context.fill(Path(CGRect(x: left, y: Self.middle - Self.reach * 0.45, width: max(1.5, x(10, width) - Self.inset),
+                                     height: Self.reach * 0.9)),
+                         with: .color(SegmentWords.color("playful").opacity(0.16)))
+        }
 
         // Minute marks
         let every: Double = duration > 20 * 60 ? 300 : 120
@@ -317,38 +351,36 @@ struct SpotSegmentsCard: View {
             let px = x(mark, width)
             var line = Path()
             line.move(to: CGPoint(x: px, y: 22))
-            line.addLine(to: CGPoint(x: px, y: Self.chartHeight - 18))
+            line.addLine(to: CGPoint(x: px, y: Self.middle + Self.reach + 4))
             context.stroke(line, with: .color(.white.opacity(0.08)), lineWidth: 1)
             context.draw(Text("\(Int(mark / 60))分").font(.system(size: 10)).foregroundColor(Color(white: 0.45)),
                          at: CGPoint(x: px + 2, y: Self.chartHeight - 8), anchor: .leading)
             mark += every
         }
 
-        // Bars; the top of each one, for the topics that sit on it
-        var tops = Array(repeating: Self.middle, count: binCount)
+        // Bars. A picked bar stays as it is and the others fade. Each coloured block is kept, for the stamps.
+        var blocks = Array(repeating: [String: CGRect](), count: binCount)
         for (i, bin) in sums.enumerated() {
             let left = Self.inset + CGFloat(i) * binWidth + 1
             let barWidth = max(2, binWidth - 2)
+            let fade = pickedBin == nil || pickedBin == i ? 1.0 : 0.28
             var y = Self.middle
             for mood in SegmentWords.up {
                 guard let value = bin[mood] else { continue }
                 let h = CGFloat(value) * unit
                 y -= h
-                context.fill(Path(CGRect(x: left, y: y, width: barWidth, height: max(h - 1, 1))),
-                             with: .color(SegmentWords.color(mood)))
+                let rect = CGRect(x: left, y: y, width: barWidth, height: max(h - 1, 1))
+                context.fill(Path(rect), with: .color(SegmentWords.color(mood).opacity(fade)))
+                blocks[i][mood] = rect
             }
             y = Self.middle + 1
             for mood in SegmentWords.down {
                 guard let value = bin[mood] else { continue }
                 let h = CGFloat(value) * unit
-                context.fill(Path(CGRect(x: left, y: y, width: barWidth, height: max(h - 1, 1))),
-                             with: .color(SegmentWords.color(mood)))
+                let rect = CGRect(x: left, y: y, width: barWidth, height: max(h - 1, 1))
+                context.fill(Path(rect), with: .color(SegmentWords.color(mood).opacity(fade)))
+                blocks[i][mood] = rect
                 y += h
-            }
-            tops[i] = Self.middle - CGFloat(total(bin, SegmentWords.up)) * unit
-            if i == pickedBin {
-                context.stroke(Path(CGRect(x: left - 1, y: Self.middle - Self.reach - 2, width: barWidth + 2,
-                                           height: Self.reach * 2 + 4)), with: .color(.white.opacity(0.5)), lineWidth: 1)
             }
         }
         var zero = Path()
@@ -356,46 +388,51 @@ struct SpotSegmentsCard: View {
         zero.addLine(to: CGPoint(x: width - Self.inset, y: Self.middle))
         context.stroke(zero, with: .color(.white.opacity(0.5)), lineWidth: 1)
 
-        // Topics on the bar of the time they came up, piled up when several share one
-        if showsTopics, let topics = store.run?.topics {
-            var piled = Array(repeating: 0, count: binCount)
-            for topic in topics {
+        // Stamps: the topics and the bodily sounds, each in the coloured block of the segment it belongs to
+        // (on the line when that segment's mood is ordinary), piled up when several share one place
+        if showsTopics {
+            var stamps: [(sec: Double, mood: String, emoji: String)] = []
+            for topic in store.run?.topics ?? [] {
                 guard let emoji = topic.emoji else { continue }
-                let bin = min(binCount - 1, max(0, Int(topic.start_sec / step)))
+                let mood = shown.first { abs($0.start_sec - topic.start_sec) < 0.05 }?.mood ?? "neutral"
+                stamps.append((topic.start_sec, mood, emoji))
+            }
+            for s in shown {
+                for b in s.body { stamps.append((s.start_sec, s.mood, SegmentWords.bodyStamps[b] ?? "•")) }
+            }
+            var piled = [String: Int]()
+            for stamp in stamps {
+                let bin = min(binCount - 1, max(0, Int(stamp.sec / step)))
+                let rect = blocks[bin][stamp.mood]
+                let key = "\(bin)-\(rect == nil ? "line" : stamp.mood)"
+                let n = piled[key, default: 0]
+                piled[key] = n + 1
                 let center = Self.inset + (CGFloat(bin) + 0.5) * binWidth
-                let y = tops[bin] - 9 - CGFloat(piled[bin]) * 15
-                context.draw(Text(emoji).font(.system(size: 12)), at: CGPoint(x: center, y: max(8, y)), anchor: .center)
-                piled[bin] += 1
+                let y: CGFloat
+                if let rect {
+                    y = SegmentWords.up.contains(stamp.mood) ? rect.maxY - 8 - CGFloat(n) * 14 : rect.minY + 8 + CGFloat(n) * 14
+                } else {
+                    y = Self.middle - CGFloat(n) * 14
+                }
+                let fade = pickedBin == nil || pickedBin == bin ? 1.0 : 0.3
+                context.opacity = fade
+                context.draw(Text(stamp.emoji).font(.system(size: 12)), at: CGPoint(x: center, y: y), anchor: .center)
+                context.opacity = 1
             }
         }
 
-        // Under the bars: voice without words, bodily sounds, scenes
-        let rowTop = Self.middle + Self.reach + 14
-        let labels = ["声", "体", "場面"]
-        for (i, label) in labels.enumerated() {
-            context.draw(Text(label).font(.system(size: 9)).foregroundColor(Color(white: 0.45)),
-                         at: CGPoint(x: Self.inset, y: rowTop + CGFloat(i) * 20 + 7), anchor: .leading)
-        }
-        let rowLeft: CGFloat = 0
-        for window in store.run?.track ?? [] {
-            let sounds = window.sounds.filter { $0.sound != "speech" && (!onlySubject || involves($0.who)) }
-            guard !sounds.isEmpty else { continue }
-            let px = rowLeft + x(window.start_sec, width)
-            context.fill(Path(CGRect(x: px, y: rowTop + 2, width: max(1.5, x(10, width) - Self.inset - 0.5), height: 10)),
-                         with: .color(SegmentWords.color("playful").opacity(0.9)))
-        }
-        for s in shown where !s.body.isEmpty {
-            context.fill(Path(ellipseIn: CGRect(x: x(s.start_sec, width) - 3, y: rowTop + 24, width: 6, height: 6)),
-                         with: .color(Color(white: 0.7)))
-        }
-        for scene in store.run?.scenes ?? [] {
+        // Scenes along the bottom, told apart by shade; named where there is room ("other" stays unnamed)
+        let sceneTop = Self.middle + Self.reach + 8
+        for (index, scene) in (store.run?.scenes ?? []).enumerated() {
             let left = x(scene.start_sec, width)
             let sceneWidth = max(2, x(scene.end_sec, width) - left - 1)
-            context.fill(Path(roundedRect: CGRect(x: left, y: rowTop + 42, width: sceneWidth, height: 14), cornerRadius: 2),
-                         with: .color(.white.opacity(0.14)))
-            if sceneWidth > 34 {
-                context.draw(Text(SegmentWords.scenes[scene.scene ?? ""] ?? "").font(.system(size: 9))
-                    .foregroundColor(Color(white: 0.8)), at: CGPoint(x: left + 3, y: rowTop + 49), anchor: .leading)
+            let named = scene.scene != "other"
+            context.fill(Path(roundedRect: CGRect(x: left, y: sceneTop, width: sceneWidth, height: 16), cornerRadius: 3),
+                         with: .color(.white.opacity(named ? (index % 2 == 0 ? 0.16 : 0.10) : 0.05)))
+            let name = SegmentWords.scenes[scene.scene ?? ""] ?? ""
+            if named, sceneWidth > CGFloat(name.count) * 10 + 6 {
+                context.draw(Text(name).font(.system(size: 10)).foregroundColor(Color(white: 0.85)),
+                             at: CGPoint(x: left + 4, y: sceneTop + 8), anchor: .leading)
             }
         }
     }
@@ -501,9 +538,11 @@ struct SpotSegmentsCard: View {
     static let info = """
         録音を、発言と音の区切りに全部分けて、1つずつにラベルを付けたものです（試作）。
         ・棒: 1分ごと。和やか・ふざけ・褒めるなどは線より上、促す・叱責・怒り・不満などは線より下に積みます。高さは強さ（1〜3）の合計です。怒鳴った叱責 1 回は、穏やかな促し 3 回と同じ高さになります。
-        ・後ろの波: 話していた声。その人のふだんより張り詰めているほど広がります。
         ・雰囲気は「言葉の働き（指示・注意・責める…）」と「声の調子（穏やか・苛立ち・鋭い…）」の組み合わせから決めています。各行に両方が出ます。
-        ・声: 歌や声遊びなど、言葉でない声が聞こえた時間。体: 咳やくしゃみ。場面: そのとき何をしていたか。「話題」を押すと、話題の絵文字がその時間の棒の上に乗ります。
-        棒を押すと、その時間の区切りが全部出て、再生できます。
+        ・後ろの白い波: 話していた声。その人のふだんより張り詰めているほど広がります。
+        ・後ろの薄紫: 歌や声遊び・奇声など、言葉でない声が聞こえていた時間（文字起こしに出ない声）。
+        ・下の帯: そのとき何をしていたか（食事・身支度…）。
+        ・「スタンプ」: 話題の絵文字と、咳・くしゃみなどを、その区切りの色の上に乗せます。
+        棒を押すと、その1分の区切りが全部出て、再生できます。
         """
 }
