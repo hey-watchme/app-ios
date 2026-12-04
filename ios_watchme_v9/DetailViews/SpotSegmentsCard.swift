@@ -162,11 +162,19 @@ enum SegmentWords {
     ]
 
     /// A small rounded square in the mood's colour, as an image a menu shows in colour (menus draw symbols in one tint).
-    static func swatch(_ mood: String) -> UIImage {
+    /// Without a mood, an empty grey square (for "all").
+    static func swatch(_ mood: String?) -> UIImage {
         let size = CGSize(width: 14, height: 14)
         return UIGraphicsImageRenderer(size: size).image { _ in
-            UIColor(color(mood)).setFill()
-            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1), cornerRadius: 3).fill()
+            let path = UIBezierPath(roundedRect: CGRect(origin: .zero, size: size).insetBy(dx: 1.5, dy: 1.5), cornerRadius: 3)
+            if let mood {
+                UIColor(color(mood)).setFill()
+                path.fill()
+            } else {
+                UIColor.systemGray.setStroke()
+                path.lineWidth = 1.5
+                path.stroke()
+            }
         }.withRenderingMode(.alwaysOriginal)
     }
 
@@ -530,39 +538,29 @@ struct SpotSegmentsCard: View {
 
     // MARK: Pieces
 
-    /// Look at one mood alone: the colours of the chart, those present in this recording, in the chart's order.
+    /// Look at one mood alone: a standard pop-up button (HIG: choosing one value), every line with its colour
+    /// (HIG: icons for all items of a group or none; "all" has an empty grey square), the chosen one checked.
     private var moodMenu: some View {
         let present = Set(store.segments.map(\.mood))
         let moods = (SegmentWords.up + SegmentWords.down).filter { present.contains($0) }
-        return Menu {
-            // A picker inside the menu: the chosen line gets the system's checkmark, and each mood its colour
-            Picker("雰囲気", selection: $moodFilter) {
-                Text("すべて").tag(String?.none)
-                ForEach(moods, id: \.self) { mood in
-                    Label {
-                        Text(SegmentWords.moods[mood] ?? mood)
-                    } icon: {
-                        Image(uiImage: SegmentWords.swatch(mood)).renderingMode(.original)
-                    }
-                    .tag(String?.some(mood))
-                }
+        return Picker("雰囲気", selection: $moodFilter) {
+            Label {
+                Text("すべて")
+            } icon: {
+                Image(uiImage: SegmentWords.swatch(nil)).renderingMode(.original)
             }
-            .pickerStyle(.inline)
-        } label: {
-            HStack(spacing: 6) {
-                if let moodFilter {
-                    Circle().fill(SegmentWords.color(moodFilter)).frame(width: 8, height: 8)
+            .tag(String?.none)
+            ForEach(moods, id: \.self) { mood in
+                Label {
+                    Text(SegmentWords.moods[mood] ?? mood)
+                } icon: {
+                    Image(uiImage: SegmentWords.swatch(mood)).renderingMode(.original)
                 }
-                Text(moodFilter.flatMap { SegmentWords.moods[$0] } ?? "すべて")
-                    .font(.system(size: 12, weight: .semibold))
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .bold))
+                .tag(String?.some(mood))
             }
-            .foregroundColor(.white)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .overlay(Capsule().stroke(Color.white.opacity(0.3), lineWidth: 1))
         }
+        .pickerStyle(.menu)
+        .tint(.white)
         .onChange(of: moodFilter) { _, _ in pickedBin = nil }
     }
 
