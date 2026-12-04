@@ -72,12 +72,15 @@ struct SpotDetailView: View {
                                          store: segmentsStore)
                     }
 
-                    // 3. In detail: every event with its play button
-                    sectionHeader("詳しく")
+                    // 3. In detail: every event with its play button. A recording labelled segment by segment lists
+                    // them in the card above instead (the same thing, newer), so this one is not shown twice.
+                    if segmentsStore.run == nil {
+                        sectionHeader("詳しく")
 
-                    if let recordedAt = spotData.recordedAt {
-                        SpotEventsCard(subjectId: spotData.subjectId, recordedAt: recordedAt, localTime: spotData.localTime,
-                                       metricsRaw: spotData.metricsRaw, store: eventsStore, part: .list)
+                        if let recordedAt = spotData.recordedAt {
+                            SpotEventsCard(subjectId: spotData.subjectId, recordedAt: recordedAt, localTime: spotData.localTime,
+                                           metricsRaw: spotData.metricsRaw, store: eventsStore, part: .list)
+                        }
                     }
 
                     // 4. The data: measurements and raw results, folded away at the bottom

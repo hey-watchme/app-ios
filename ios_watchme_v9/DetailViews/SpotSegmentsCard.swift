@@ -190,8 +190,6 @@ struct SpotSegmentsCard: View {
     /// The voice behind the bars, worked out once (the measurements are about 50 KB of JSON)
     @State private var wave: [(time: Double, value: CGFloat)] = []
     @State private var pickedBin: Int?
-    @State private var showsAll = false
-    @State private var onlyMarked = true
 
     private typealias Segment = SpotSegmentsStore.Segment
     private static let chartHeight: CGFloat = 250
@@ -221,7 +219,6 @@ struct SpotSegmentsCard: View {
         VStack(spacing: 16) {
             if store.run != nil {
                 chartCard
-                listCard
             }
         }
         .task(id: recordedAt) {
@@ -236,7 +233,7 @@ struct SpotSegmentsCard: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    toggle("スタンプ", isOn: $showsTopics)
+                    toggle("出来事", isOn: $showsTopics)
                     if let subjectName, !subjectName.isEmpty {
                         toggle("\(subjectName)が関わるものだけ", isOn: $onlySubject)
                     }
@@ -256,53 +253,64 @@ struct SpotSegmentsCard: View {
             }
             .frame(height: Self.chartHeight)
 
-            if let pickedBin {
-                let from = Double(pickedBin) * step
-                let inBin = shown.filter { $0.start_sec >= from && $0.start_sec < from + step }
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 8) {
-                        Text("選択中")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(.darkBase)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(Color.accentTeal))
-                        Text("\(SegmentWords.clock(from))〜\(SegmentWords.clock(from + step - 1))・\(inBin.count)件")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(.white)
-                        Spacer()
-                        Button {
-                            self.pickedBin = nil
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 18))
-                                .foregroundColor(Color(white: 0.5))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("選択を外す")
-                    }
-                    ForEach(inBin) { row($0) }
-                }
-                .padding(12)
-                .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.05)))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.accentTeal.opacity(0.6), lineWidth: 1))
-            }
+            segmentList
         }
         .detailCard()
     }
 
-    private var listCard: some View {
-        let rows = shown.filter { !onlyMarked || $0.isMarked }
-        return VStack(alignment: .leading, spacing: 12) {
-            DetailCardHeader(icon: "list.bullet", title: "SEGMENTS", badge: "全部の区切り（\(shown.count)）", expanded: $showsAll)
-            if showsAll {
-                toggle("ふつう以外だけ", isOn: $onlyMarked)
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    ForEach(rows) { row($0) }
+    /// Under the chart: every segment of the recording, or of the picked minute. Ordinary segments are listed too,
+    /// in a quieter style, so that nothing is left out.
+    private var segmentList: some View {
+        let from = pickedBin.map { Double($0) * step }
+        let rows = from.map { from in shown.filter { $0.start_sec >= from && $0.start_sec < from + step } } ?? shown
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let from {
+                        Text("\(SegmentWords.clock(from)) – \(SegmentWords.clock(from + step - 1))")
+                            .font(.system(size: 20, weight: .semibold).monospacedDigit())
+                            .foregroundColor(.white)
+                    } else {
+                        Text("録音の全体")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(.white)
+                    }
+                    Text(from == nil ? "\(rows.count)件の区切り。棒を押すと、その時間だけになります" : "\(rows.count)件の区切り")
+                        .font(.system(size: 12))
+                        .foregroundColor(Color(white: 0.55))
+                }
+                Spacer()
+                if pickedBin != nil {
+                    Button {
+                        pickedBin = nil
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("選択中")
+                                .font(.system(size: 13, weight: .semibold))
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .bold))
+                        }
+                        .foregroundColor(.darkBase)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(Color.accentTeal))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("選択を外して全体に戻す")
+                }
+            }
+            .padding(.top, 4)
+
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(rows) { segment in
+                    row(segment)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 10)
+                            .fill(Color.white.opacity(segment.isMarked ? 0.06 : 0.025)))
                 }
             }
         }
-        .detailCard()
     }
 
     // MARK: Drawing
@@ -363,14 +371,14 @@ struct SpotSegmentsCard: View {
         for (i, bin) in sums.enumerated() {
             let left = Self.inset + CGFloat(i) * binWidth + 1
             let barWidth = max(2, binWidth - 2)
-            let fade = pickedBin == nil || pickedBin == i ? 1.0 : 0.28
+            let dimmed = pickedBin != nil && pickedBin != i
             var y = Self.middle
             for mood in SegmentWords.up {
                 guard let value = bin[mood] else { continue }
                 let h = CGFloat(value) * unit
                 y -= h
                 let rect = CGRect(x: left, y: y, width: barWidth, height: max(h - 1, 1))
-                context.fill(Path(rect), with: .color(SegmentWords.color(mood).opacity(fade)))
+                paint(&context, rect, mood: mood, dimmed: dimmed)
                 blocks[i][mood] = rect
             }
             y = Self.middle + 1
@@ -378,7 +386,7 @@ struct SpotSegmentsCard: View {
                 guard let value = bin[mood] else { continue }
                 let h = CGFloat(value) * unit
                 let rect = CGRect(x: left, y: y, width: barWidth, height: max(h - 1, 1))
-                context.fill(Path(rect), with: .color(SegmentWords.color(mood).opacity(fade)))
+                paint(&context, rect, mood: mood, dimmed: dimmed)
                 blocks[i][mood] = rect
                 y += h
             }
@@ -434,6 +442,16 @@ struct SpotSegmentsCard: View {
                 context.draw(Text(name).font(.system(size: 10)).foregroundColor(Color(white: 0.85)),
                              at: CGPoint(x: left + 4, y: sceneTop + 8), anchor: .leading)
             }
+        }
+    }
+
+    /// A block of a bar; a bar that is not picked is drawn darker, still opaque so the wave does not show through.
+    private func paint(_ context: inout GraphicsContext, _ rect: CGRect, mood: String, dimmed: Bool) {
+        if dimmed {
+            context.fill(Path(rect), with: .color(Color(red: 0.08, green: 0.09, blue: 0.11)))
+            context.fill(Path(rect), with: .color(SegmentWords.color(mood).opacity(0.3)))
+        } else {
+            context.fill(Path(rect), with: .color(SegmentWords.color(mood)))
         }
     }
 
@@ -542,7 +560,7 @@ struct SpotSegmentsCard: View {
         ・後ろの白い波: 話していた声。その人のふだんより張り詰めているほど広がります。
         ・後ろの薄紫: 歌や声遊び・奇声など、言葉でない声が聞こえていた時間（文字起こしに出ない声）。
         ・下の帯: そのとき何をしていたか（食事・身支度…）。
-        ・「スタンプ」: 話題の絵文字と、咳・くしゃみなどを、その区切りの色の上に乗せます。
-        棒を押すと、その1分の区切りが全部出て、再生できます。
+        ・「出来事」: 話題の絵文字と、咳・くしゃみなどを、その区切りの色の上に乗せます。
+        下には全部の区切りが並びます（ふつうの区切りは控えめに）。棒を押すと、その1分だけになります。もう一度押すか「選択中」を押すと全体に戻ります。
         """
 }
