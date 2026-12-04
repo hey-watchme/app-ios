@@ -287,7 +287,7 @@ struct SubjectIdentityFields: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             fieldLabel("呼ばれ方")
-            AppTextField("例：せいげん、せいちゃん", text: $form.calledNames)
+            AppTextField("例：たろう、たろちゃん", text: $form.calledNames)
                 .disabled(disabled)
             Text("ふだん呼ばれている名前。複数あるときは「、」で区切ります")
                 .font(.caption)
@@ -352,7 +352,7 @@ struct SubjectContextSections: View {
         VStack(spacing: 24) {
             section("困っていること・見たいこと",
                     caption: "いま気になっていること、録音から知りたいことを書いてください。分析が何に注目するかの手がかりになります") {
-                AppTextField("例：何度言っても動かず、つい強く叱ってしまう。叱る回数を減らしたい",
+                AppTextField("例：気になっていること、記録で確かめたいこと",
                              text: $form.concerns, axis: .vertical)
                     .lineLimit(3...6)
                     .disabled(!canEditSubject)
@@ -404,7 +404,7 @@ struct SubjectContextSections: View {
             }
 
             section("家庭の様子", caption: "間取りや、平日の流れなど") {
-                AppTextField("例：リビングは2階。平日の朝は、朝食、着替え、登校の支度の順",
+                AppTextField("例：記録する場所について、分析に伝えておきたいこと",
                              text: $form.homeAbout, axis: .vertical)
                     .lineLimit(3...6)
                     .disabled(!canEditSubject)

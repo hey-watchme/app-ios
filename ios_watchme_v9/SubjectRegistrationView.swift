@@ -458,7 +458,7 @@ struct SubjectRegistrationView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
 
-                AppTextField("例：好奇心が強くマイペース。声をかけても、何度か言われてから動くことが多い", text: $notes, axis: .vertical)
+                AppTextField("例：好きなこと、苦手なこと、気をつけていること", text: $notes, axis: .vertical)
                     .lineLimit(3...6)
                     .disabled(isViewOnly)
             }
