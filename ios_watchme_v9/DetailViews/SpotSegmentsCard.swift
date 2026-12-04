@@ -186,6 +186,8 @@ struct SpotSegmentsCard: View {
     /// profile_result.metrics as JSON; how much voice there is over the time is drawn behind the bars.
     var metricsRaw: String? = nil
     @ObservedObject var store: SpotSegmentsStore
+    /// Inside the home screen's recording card: the chart alone, without its header, switches or list.
+    var embedded = false
 
     @State private var showsTopics = false
     /// One mood to look at alone (the chart and the list); nil for all.
@@ -225,7 +227,11 @@ struct SpotSegmentsCard: View {
     var body: some View {
         VStack(spacing: 16) {
             if store.run != nil {
-                chartCard
+                if embedded {
+                    chart(interactive: false)
+                } else {
+                    chartCard
+                }
             }
         }
         .task(id: recordedAt) {
@@ -248,21 +254,27 @@ struct SpotSegmentsCard: View {
                 }
             }
 
-            GeometryReader { geometry in
-                let width = geometry.size.width
-                Canvas { context, _ in draw(&context, width: width) }
-                    .contentShape(Rectangle())
-                    .gesture(SpatialTapGesture().onEnded { tap in
-                        let bin = Int((tap.location.x - Self.inset) / ((width - Self.inset * 2) / CGFloat(binCount)))
-                        pickedBin = (bin >= 0 && bin < binCount && bin != pickedBin) ? bin : nil
-                        if pickedBin == nil { showsHighlights = true }
-                    })
-            }
-            .frame(height: Self.chartHeight)
+            chart(interactive: true)
 
             segmentList
         }
         .detailCard()
+    }
+
+    /// The bars, the voice behind them, the stamps and the scenes. A tap on a bar picks it where it is interactive.
+    private func chart(interactive: Bool) -> some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            Canvas { context, _ in draw(&context, width: width) }
+                .contentShape(Rectangle())
+                .gesture(SpatialTapGesture().onEnded { tap in
+                    guard interactive else { return }
+                    let bin = Int((tap.location.x - Self.inset) / ((width - Self.inset * 2) / CGFloat(binCount)))
+                    pickedBin = (bin >= 0 && bin < binCount && bin != pickedBin) ? bin : nil
+                    if pickedBin == nil { showsHighlights = true }
+                }, including: interactive ? .all : .subviews)
+        }
+        .frame(height: Self.chartHeight)
     }
 
     /// The segments that stand out most: the strongest, a minute apart at least, in time order.

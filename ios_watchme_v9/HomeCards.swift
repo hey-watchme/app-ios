@@ -239,6 +239,8 @@ struct ActivityBannerView: View {
 struct HomeRecordingCard: View {
     let block: DashboardTimeBlock
     let onOpen: () -> Void
+    /// The new timeline's data (every segment labelled); recordings without it keep the reading's timeline.
+    @StateObject private var segmentsStore = SpotSegmentsStore()
 
     /// When the recording ran, e.g. 19:59 – 20:45: the start, plus its length when known.
     private var timeRange: String {
@@ -286,7 +288,7 @@ struct HomeRecordingCard: View {
                 .buttonStyle(.plain)
                 // Alone at the top right, so it is not mistaken for the way into the recording
                 // (that is 詳しく見る at the bottom right, 2026-11-28)
-                InfoButton(text: SpotReadingCard.info)
+                InfoButton(text: segmentsStore.run != nil ? SpotSegmentsCard.info : SpotReadingCard.info)
             }
 
             // While it is analysed, the card already has its final shape: the empty picture
@@ -300,7 +302,14 @@ struct HomeRecordingCard: View {
             }
             // The recording read for how the people got along (profile_result.reading); the stamp chart
             // it replaced is gone (2026-11-27), so a recording without a reading shows no picture.
-            if !block.stages.isInProgress, let recordedAt = block.recordedAt, let reading = SpotReading.parse(block.readingRaw) {
+            // Since 2026-12-04 the new timeline (every segment labelled, functions/segments) where the recording has it.
+            if !block.stages.isInProgress, let recordedAt = block.recordedAt {
+                SpotSegmentsCard(subjectId: block.subjectId, recordedAt: recordedAt, subjectName: nil,
+                                 metricsRaw: block.metricsRaw, store: segmentsStore, embedded: true)
+                    .transition(.opacity)
+            }
+            if !block.stages.isInProgress, segmentsStore.loaded, segmentsStore.run == nil,
+               let recordedAt = block.recordedAt, let reading = SpotReading.parse(block.readingRaw) {
                 SpotReadingCard(subjectId: block.subjectId, recordedAt: recordedAt, reading: reading,
                                 metricsRaw: block.metricsRaw, embedded: true)
                     .transition(.opacity)
