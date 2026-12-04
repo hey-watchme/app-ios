@@ -68,7 +68,11 @@ final class SpotSegmentsStore: ObservableObject {
         let vocal: [String]
         let body: [String]
         let changed: [String: Change]?
+        /// How it involves the observed person (segments-v2): did, received, unknown, or bystander (between other
+        /// people: kept in the record, not counted for the observed person). Nil on the first runs.
+        let involvement: String?
         var id: Int { seq }
+        var isBystander: Bool { involvement == "bystander" }
         var isMarked: Bool { mood != "neutral" || !vocal.isEmpty || !body.isEmpty }
     }
 
@@ -96,7 +100,7 @@ final class SpotSegmentsStore: ObservableObject {
             guard let latest = runs.first else { return }
             let rows: [Segment] = try await client
                 .from("spot_segments")
-                .select("seq, kind, start_sec, end_sec, text, said_text, who, to_whom, act, harsh, tone, sounds_like, mood, strength, vocal, body, changed")
+                .select("seq, kind, start_sec, end_sec, text, said_text, who, to_whom, act, harsh, tone, sounds_like, mood, strength, vocal, body, changed, involvement")
                 .eq("subject_id", value: subjectId)
                 .eq("recorded_at", value: recordedAt)
                 .eq("version", value: latest.version)
@@ -149,6 +153,8 @@ enum SegmentWords {
         "other": "その他",
     ]
 
+    static let involvements = ["did": "した", "received": "受けた", "unknown": "相手は不明", "bystander": "ほかの人どうし"]
+
     /// Stamps for the bodily sounds on the chart
     static let bodyStamps = [
         "cough": "😷", "sneeze": "🤧", "throat_clearing": "🗣️", "hiccup": "😮", "sniffing": "👃", "yawn": "🥱",
@@ -181,7 +187,7 @@ enum SegmentWords {
 struct SpotSegmentsCard: View {
     let subjectId: String
     let recordedAt: String
-    /// The observed person's name, for "only what involves them"; without it the switch is not offered.
+    /// The observed person's name (not used since involvement comes with the data; kept for callers).
     let subjectName: String?
     /// profile_result.metrics as JSON; how much voice there is over the time is drawn behind the bars.
     var metricsRaw: String? = nil
@@ -192,7 +198,6 @@ struct SpotSegmentsCard: View {
     @State private var showsTopics = false
     /// One mood to look at alone (the chart and the list); nil for all.
     @State private var moodFilter: String?
-    @State private var onlySubject = false
     /// The voice behind the bars, worked out once (the measurements are about 50 KB of JSON)
     @State private var wave: [(time: Double, value: CGFloat)] = []
     @State private var pickedBin: Int?
@@ -205,14 +210,9 @@ struct SpotSegmentsCard: View {
     private static let middle: CGFloat = 118
     private static let inset: CGFloat = 4
 
-    private func involves(_ who: String?) -> Bool {
-        guard let subjectName, !subjectName.isEmpty else { return true }
-        return (who ?? "").contains(subjectName)
-    }
-
     private var shown: [Segment] {
         store.segments.filter { s in
-            (!onlySubject || involves(s.who) || involves(s.to_whom)) && (moodFilter == nil || s.mood == moodFilter)
+            moodFilter == nil || s.mood == moodFilter
         }
     }
 
@@ -248,9 +248,6 @@ struct SpotSegmentsCard: View {
                 HStack(spacing: 8) {
                     moodMenu
                     toggle("出来事", isOn: $showsTopics)
-                    if let subjectName, !subjectName.isEmpty {
-                        toggle("\(subjectName)が関わるものだけ", isOn: $onlySubject)
-                    }
                 }
             }
 
@@ -280,7 +277,7 @@ struct SpotSegmentsCard: View {
     /// The segments that stand out most: the strongest, a minute apart at least, in time order.
     /// Strength first, then words that insult, then a measured raised voice.
     private var highlights: [Segment] {
-        let ranked = shown.filter { $0.mood != "neutral" }.sorted {
+        let ranked = shown.filter { $0.mood != "neutral" && !$0.isBystander }.sorted {
             ($0.strength, $0.harsh ? 1 : 0, $1.start_sec) > ($1.strength, $1.harsh ? 1 : 0, $0.start_sec)
         }
         var picked: [Segment] = []
@@ -340,7 +337,8 @@ struct SpotSegmentsCard: View {
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: 10)
-                            .fill(Color.white.opacity(segment.isMarked ? 0.06 : 0.025)))
+                            .fill(Color.white.opacity(segment.isMarked && !segment.isBystander ? 0.06 : 0.025)))
+                        .opacity(segment.isBystander ? 0.6 : 1)
                 }
             }
         }
@@ -372,12 +370,19 @@ struct SpotSegmentsCard: View {
         let binWidth = (width - Self.inset * 2) / CGFloat(binCount)
         // Sum per bin and mood
         var sums = Array(repeating: [String: Double](), count: binCount)
+        // Between other people (not counted for the observed person): [up, down] per bin, drawn grey past the colours
+        var others = Array(repeating: [0.0, 0.0], count: binCount)
         for s in shown where s.mood != "neutral" {
             let bin = min(binCount - 1, Int(s.start_sec / step))
-            sums[bin][s.mood, default: 0] += Double(max(s.strength, 1))
+            if s.isBystander {
+                others[bin][SegmentWords.up.contains(s.mood) ? 0 : 1] += Double(max(s.strength, 1))
+            } else {
+                sums[bin][s.mood, default: 0] += Double(max(s.strength, 1))
+            }
         }
         func total(_ bin: [String: Double], _ keys: [String]) -> Double { keys.reduce(0) { $0 + (bin[$1] ?? 0) } }
-        let tallest = max(1, sums.map { max(total($0, SegmentWords.up), total($0, SegmentWords.down)) }.max() ?? 1)
+        let tallest = max(1, sums.indices.map { max(total(sums[$0], SegmentWords.up) + others[$0][0],
+                                                     total(sums[$0], SegmentWords.down) + others[$0][1]) }.max() ?? 1)
         let unit = Self.reach / CGFloat(tallest)
 
         // The voice behind the bars, as on the timeline card: wide where people spoke loudly, flat in silence
@@ -394,7 +399,7 @@ struct SpotSegmentsCard: View {
         }
         // Voice without words (songs, vocal play, shrieks), which the wave above does not hold: a violet haze
         for window in store.run?.track ?? [] {
-            guard window.sounds.contains(where: { $0.sound != "speech" && (!onlySubject || involves($0.who)) }) else { continue }
+            guard window.sounds.contains(where: { $0.sound != "speech" }) else { continue }
             let left = x(window.start_sec, width)
             context.fill(Path(CGRect(x: left, y: Self.middle - Self.reach * 0.45, width: max(1.5, x(10, width) - Self.inset),
                                      height: Self.reach * 0.9)),
@@ -430,6 +435,11 @@ struct SpotSegmentsCard: View {
                 paint(&context, rect, mood: mood, dimmed: dimmed)
                 blocks[i][mood] = rect
             }
+            if others[i][0] > 0 {
+                let h = max(CGFloat(others[i][0]) * unit, 4)
+                context.fill(Path(CGRect(x: left, y: y - h, width: barWidth, height: max(h - 1, 1))),
+                             with: .color(Color(white: dimmed ? 0.16 : 0.32)))
+            }
             y = Self.middle + 1
             for mood in SegmentWords.down {
                 guard let value = bin[mood] else { continue }
@@ -438,6 +448,11 @@ struct SpotSegmentsCard: View {
                 paint(&context, rect, mood: mood, dimmed: dimmed)
                 blocks[i][mood] = rect
                 y += h
+            }
+            if others[i][1] > 0 {
+                let h = max(CGFloat(others[i][1]) * unit, 4)
+                context.fill(Path(CGRect(x: left, y: y, width: barWidth, height: max(h - 1, 1))),
+                             with: .color(Color(white: dimmed ? 0.16 : 0.32)))
             }
         }
         var zero = Path()
@@ -601,7 +616,11 @@ struct SpotSegmentsCard: View {
             }
             HStack(spacing: 4) {
                 if s.mood != "neutral" {
-                    chip("\(SegmentWords.moods[s.mood] ?? s.mood) \(s.strength)", color: SegmentWords.color(s.mood))
+                    chip("\(SegmentWords.moods[s.mood] ?? s.mood) \(s.strength)",
+                         color: s.isBystander ? Color(white: 0.32) : SegmentWords.color(s.mood))
+                }
+                if let involvement = s.involvement, let word = SegmentWords.involvements[involvement], s.mood != "neutral" || s.isBystander {
+                    chip(word)
                 }
                 if s.kind == "speech", let act = s.act {
                     chip("言葉: \(SegmentWords.acts[act] ?? act)\(s.harsh ? "（きつい）" : "")")
@@ -630,6 +649,7 @@ struct SpotSegmentsCard: View {
         録音を、発言と音の区切りに全部分けて、1つずつにラベルを付けたものです（試作）。
         ・棒: 1分ごと。和やか・ふざけ・褒めるなどは線より上、促す・叱責・怒り・不満などは線より下に積みます。高さは強さ（1〜3）の合計です。怒鳴った叱責 1 回は、穏やかな促し 3 回と同じ高さになります。
         ・雰囲気は「言葉の働き（指示・注意・責める…）」と「声の調子（穏やか・苛立ち・鋭い…）」の組み合わせから決めています。各行に両方が出ます。
+        ・灰色の部分: ほかの人どうしのやりとり（親がきょうだいを叱る、など）。記録には残しますが、観察している人の数には入れません。相手がはっきり別の人だと分かるときだけ灰色にし、分からないときは色のまま数に入れます。
         ・後ろの白い波: 話していた声。その人のふだんより張り詰めているほど広がります。
         ・後ろの薄紫: 歌や声遊び・奇声など、言葉でない声が聞こえていた時間（文字起こしに出ない声）。
         ・下の帯: そのとき何をしていたか（食事・身支度…）。
