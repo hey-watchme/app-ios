@@ -393,11 +393,13 @@ struct DailyReportView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(.white)
                 Spacer()
-                InfoButton(text: "白い A4 のページで、印刷したり、医師にタブレットで見せたりするためのレポートです。\n1 枚目に日ごとの出来事、2 枚目から種類ごとに実際の言葉が並びます。\n開いた画面の共有ボタンから、印刷や PDF の保存ができます。初めて開くときは、アプリと同じアカウントでログインしてください。")
+                InfoButton(text: "白い A4 のページで、印刷したり、医師にタブレットで見せたりするためのレポートです。\n1 枚目に日ごとの出来事、2 枚目から種類ごとに実際の言葉が並びます。\n開いた画面の共有ボタンから、印刷や PDF の保存ができます。")
             }
             ForEach(WebReport.recentMonths(3), id: \.self) { month in
                 Button {
-                    webReport = WebReport.monthly(subjectId: subjectId, month: month)
+                    if let url = WebReport.monthly(subjectId: subjectId, month: month) {
+                        Task { webReport = await WebReport.withLogin(url) }
+                    }
                 } label: {
                     HStack {
                         Text(WebReport.monthLabel(month))

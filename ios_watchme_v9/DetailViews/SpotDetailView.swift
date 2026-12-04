@@ -114,7 +114,7 @@ struct SpotDetailView: View {
                 if let recordedAt = spotData.recordedAt, let url = WebReport.recording(subjectId: subjectId, recordedAt: recordedAt) {
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Button {
-                            webReport = url
+                            Task { webReport = await WebReport.withLogin(url) }
                         } label: {
                             Image(systemName: "printer")
                         }

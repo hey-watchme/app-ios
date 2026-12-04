@@ -4,7 +4,9 @@
 //
 //  The printable reports on the users' report screens (app.hey-watch.me, platform docs/web.md): white A4 pages made to
 //  be printed or read on a tablet next to a doctor. Opened in an in-app Safari view, whose share button prints
-//  or saves a PDF. The site has its own sign-in (the same account); the view keeps it for the next time.
+//  or saves a PDF. The Safari view cannot see the app's session, so the app asks the API for a one-time login
+//  (POST /account/web-login) and passes it in the URL fragment; the site turns it into its own session and the
+//  view keeps it. Without it (offline, not signed in) the site asks to sign in as before.
 //
 
 import SafariServices
@@ -22,6 +24,29 @@ enum WebReport {
     static func recording(subjectId: String, recordedAt: String) -> URL? {
         guard let encoded = recordedAt.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return nil }
         return URL(string: "\(base)/spot/\(subjectId)/\(encoded)")
+    }
+
+    /// The report URL with a one-time login for the site, or the URL unchanged when none can be had.
+    static func withLogin(_ url: URL) async -> URL {
+        guard let bearer = await SupabaseClientManager.shared.bearerToken(),
+              let endpoint = URL(string: "https://api.hey-watch.me/account/web-login") else { return url }
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 10
+        request.setValue(bearer, forHTTPHeaderField: "Authorization")
+        struct Login: Decodable {
+            let token_hash: String
+            let user_id: String
+        }
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let login = try? JSONDecoder().decode(Login.self, from: data),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            print("⚠️ web login not available; the site will ask to sign in")
+            return url
+        }
+        components.fragment = "wm_login=\(login.token_hash)&uid=\(login.user_id)"
+        return components.url ?? url
     }
 
     /// "2026-11" for this month and the months before it, newest first.
