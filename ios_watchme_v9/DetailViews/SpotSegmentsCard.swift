@@ -161,6 +161,15 @@ enum SegmentWords {
         "burp": "😮‍💨",
     ]
 
+    /// A small rounded square in the mood's colour, as an image a menu shows in colour (menus draw symbols in one tint).
+    static func swatch(_ mood: String) -> UIImage {
+        let size = CGSize(width: 14, height: 14)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            UIColor(color(mood)).setFill()
+            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1), cornerRadius: 3).fill()
+        }.withRenderingMode(.alwaysOriginal)
+    }
+
     static func color(_ mood: String) -> Color {
         switch mood {
         case "warm": return Color(red: 0.03, green: 0.74, blue: 0.73)
@@ -526,23 +535,19 @@ struct SpotSegmentsCard: View {
         let present = Set(store.segments.map(\.mood))
         let moods = (SegmentWords.up + SegmentWords.down).filter { present.contains($0) }
         return Menu {
-            Button {
-                moodFilter = nil
-            } label: {
-                if moodFilter == nil { Label("すべて", systemImage: "checkmark") } else { Text("すべて") }
-            }
-            ForEach(moods, id: \.self) { mood in
-                Button {
-                    moodFilter = mood
-                    pickedBin = nil
-                } label: {
-                    if moodFilter == mood {
-                        Label(SegmentWords.moods[mood] ?? mood, systemImage: "checkmark")
-                    } else {
+            // A picker inside the menu: the chosen line gets the system's checkmark, and each mood its colour
+            Picker("雰囲気", selection: $moodFilter) {
+                Text("すべて").tag(String?.none)
+                ForEach(moods, id: \.self) { mood in
+                    Label {
                         Text(SegmentWords.moods[mood] ?? mood)
+                    } icon: {
+                        Image(uiImage: SegmentWords.swatch(mood)).renderingMode(.original)
                     }
+                    .tag(String?.some(mood))
                 }
             }
+            .pickerStyle(.inline)
         } label: {
             HStack(spacing: 6) {
                 if let moodFilter {
@@ -558,6 +563,7 @@ struct SpotSegmentsCard: View {
             .padding(.vertical, 6)
             .overlay(Capsule().stroke(Color.white.opacity(0.3), lineWidth: 1))
         }
+        .onChange(of: moodFilter) { _, _ in pickedBin = nil }
     }
 
     private func toggle(_ title: String, isOn: Binding<Bool>) -> some View {
