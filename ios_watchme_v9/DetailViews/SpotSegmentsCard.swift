@@ -188,6 +188,8 @@ struct SpotSegmentsCard: View {
     @ObservedObject var store: SpotSegmentsStore
 
     @State private var showsTopics = false
+    /// One mood to look at alone (the chart and the list); nil for all.
+    @State private var moodFilter: String?
     @State private var onlySubject = false
     /// The voice behind the bars, worked out once (the measurements are about 50 KB of JSON)
     @State private var wave: [(time: Double, value: CGFloat)] = []
@@ -207,8 +209,9 @@ struct SpotSegmentsCard: View {
     }
 
     private var shown: [Segment] {
-        guard onlySubject else { return store.segments }
-        return store.segments.filter { involves($0.who) || involves($0.to_whom) }
+        store.segments.filter { s in
+            (!onlySubject || involves(s.who) || involves(s.to_whom)) && (moodFilter == nil || s.mood == moodFilter)
+        }
     }
 
     private var duration: Double {
@@ -237,14 +240,13 @@ struct SpotSegmentsCard: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
+                    moodMenu
                     toggle("出来事", isOn: $showsTopics)
                     if let subjectName, !subjectName.isEmpty {
                         toggle("\(subjectName)が関わるものだけ", isOn: $onlySubject)
                     }
                 }
             }
-
-            legend
 
             GeometryReader { geometry in
                 let width = geometry.size.width
@@ -492,18 +494,42 @@ struct SpotSegmentsCard: View {
 
     // MARK: Pieces
 
-    private var legend: some View {
-        let used = Set(shown.map(\.mood))
-        let moods = (SegmentWords.up + SegmentWords.down).filter { used.contains($0) }
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                ForEach(moods, id: \.self) { mood in
-                    HStack(spacing: 4) {
-                        RoundedRectangle(cornerRadius: 2).fill(SegmentWords.color(mood)).frame(width: 9, height: 9)
-                        Text(SegmentWords.moods[mood] ?? mood).font(.system(size: 11)).foregroundColor(Color(white: 0.7))
+    /// Look at one mood alone: the colours of the chart, those present in this recording, in the chart's order.
+    private var moodMenu: some View {
+        let present = Set(store.segments.map(\.mood))
+        let moods = (SegmentWords.up + SegmentWords.down).filter { present.contains($0) }
+        return Menu {
+            Button {
+                moodFilter = nil
+            } label: {
+                if moodFilter == nil { Label("すべて", systemImage: "checkmark") } else { Text("すべて") }
+            }
+            ForEach(moods, id: \.self) { mood in
+                Button {
+                    moodFilter = mood
+                    pickedBin = nil
+                } label: {
+                    if moodFilter == mood {
+                        Label(SegmentWords.moods[mood] ?? mood, systemImage: "checkmark")
+                    } else {
+                        Text(SegmentWords.moods[mood] ?? mood)
                     }
                 }
             }
+        } label: {
+            HStack(spacing: 6) {
+                if let moodFilter {
+                    Circle().fill(SegmentWords.color(moodFilter)).frame(width: 8, height: 8)
+                }
+                Text(moodFilter.flatMap { SegmentWords.moods[$0] } ?? "すべて")
+                    .font(.system(size: 12, weight: .semibold))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .bold))
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .overlay(Capsule().stroke(Color.white.opacity(0.3), lineWidth: 1))
         }
     }
 
@@ -596,6 +622,6 @@ struct SpotSegmentsCard: View {
         ・後ろの薄紫: 歌や声遊び・奇声など、言葉でない声が聞こえていた時間（文字起こしに出ない声）。
         ・下の帯: そのとき何をしていたか（食事・身支度…）。
         ・「出来事」: 話題の絵文字と、咳・くしゃみなどを、その区切りの色の上に乗せます。
-        下には、強かった区切りがハイライトとして5つまで出ます。「ハイライト」を外すと全部の区切り（ふつうのものも）が並びます。棒を押すとその1分の区切りが全部出て、選択を外すとハイライトに戻ります。どの色も、1件でも見えるよう最低の太さで描いています。
+        下には、強かった区切りがハイライトとして5つまで出ます。「ハイライト」を外すと全部の区切り（ふつうのものも）が並びます。棒を押すとその1分の区切りが全部出て、選択を外すとハイライトに戻ります。どの色も、1件でも見えるよう最低の太さで描いています。左上の「すべて」から、1つの雰囲気だけに絞れます。
         """
 }
