@@ -18,6 +18,7 @@ struct SpotDetailView: View {
     @EnvironmentObject var dataManager: SupabaseDataManager
     @State private var rawSectionsLoadedFull: Set<String> = []
     @StateObject private var eventsStore = SpotEventsStore()
+    @StateObject private var segmentsStore = SpotSegmentsStore()
     /// The data section is folded until asked for.
     @State private var showsData = false
     /// Whether the user saved this recording (spot_bookmarks); nil until known or when it cannot be saved.
@@ -61,6 +62,14 @@ struct SpotDetailView: View {
                     } else if let summary = spotData.summary {
                         // A recording from before the reading (2026-11-27): the old note's summary is all there is
                         contentCard(title: "Summary", content: summary, icon: "text.alignleft")
+                    }
+
+                    // Trial (2026-12-04): every segment labelled, as stacked bars per minute and a full list.
+                    // Shown only for recordings the segments stage has labelled.
+                    if let recordedAt = spotData.recordedAt {
+                        SpotSegmentsCard(subjectId: spotData.subjectId, recordedAt: recordedAt,
+                                         subjectName: dataManager.subject?.name, metricsRaw: spotData.metricsRaw,
+                                         store: segmentsStore)
                     }
 
                     // 3. In detail: every event with its play button
