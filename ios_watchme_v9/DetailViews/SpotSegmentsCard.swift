@@ -179,10 +179,10 @@ struct SpotSegmentsCard: View {
     var metricsRaw: String? = nil
     @ObservedObject var store: SpotSegmentsStore
 
-    @State private var byStrength = true
-    @State private var showsTopics = true
-    @State private var showsVoice = true
+    @State private var showsTopics = false
     @State private var onlySubject = false
+    /// The voice behind the bars, worked out once (the measurements are about 50 KB of JSON)
+    @State private var wave: [(time: Double, value: CGFloat)] = []
     @State private var pickedBin: Int?
     @State private var showsAll = false
     @State private var onlyMarked = true
@@ -218,7 +218,10 @@ struct SpotSegmentsCard: View {
                 listCard
             }
         }
-        .task(id: recordedAt) { await store.load(subjectId: subjectId, recordedAt: recordedAt) }
+        .task(id: recordedAt) {
+            await store.load(subjectId: subjectId, recordedAt: recordedAt)
+            wave = SpotReadingCard.wave(VoicePoint.parse(metricsRaw: metricsRaw), duration: duration)
+        }
     }
 
     private var chartCard: some View {
@@ -227,9 +230,7 @@ struct SpotSegmentsCard: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    toggle(byStrength ? "高さ: 強さ" : "高さ: 件数", isOn: $byStrength, alwaysOn: true)
                     toggle("話題", isOn: $showsTopics)
-                    toggle("声の量", isOn: $showsVoice)
                     if let subjectName, !subjectName.isEmpty {
                         toggle("\(subjectName)が関わるものだけ", isOn: $onlySubject)
                     }
@@ -290,25 +291,23 @@ struct SpotSegmentsCard: View {
         var sums = Array(repeating: [String: Double](), count: binCount)
         for s in shown where s.mood != "neutral" {
             let bin = min(binCount - 1, Int(s.start_sec / step))
-            sums[bin][s.mood, default: 0] += byStrength ? Double(max(s.strength, 1)) : 1
+            sums[bin][s.mood, default: 0] += Double(max(s.strength, 1))
         }
         func total(_ bin: [String: Double], _ keys: [String]) -> Double { keys.reduce(0) { $0 + (bin[$1] ?? 0) } }
         let tallest = max(1, sums.map { max(total($0, SegmentWords.up), total($0, SegmentWords.down)) }.max() ?? 1)
         let unit = Self.reach / CGFloat(tallest)
 
-        // How much voice there is, behind the bars: seconds of speech in each ten seconds
-        if showsVoice {
-            let voice = VoicePoint.parse(metricsRaw: metricsRaw)
-            let windows = max(1, Int(duration / 10))
-            var filled = Array(repeating: 0.0, count: windows + 1)
-            for v in voice { filled[min(windows, Int(v.start / 10))] += min(10, v.end - v.start) }
-            var path = Path()
-            for (i, value) in filled.enumerated() where value > 0 {
-                let h = CGFloat(min(1, value / 10)) * Self.reach
-                path.addRect(CGRect(x: x(Double(i) * 10, width), y: Self.middle - h, width: max(1, x(10, width) - Self.inset),
-                                    height: h * 2))
-            }
-            context.fill(path, with: .color(.white.opacity(0.06)))
+        // The voice behind the bars, as on the timeline card: wide where people spoke loudly, flat in silence
+        if wave.count > 1 {
+            let tops = wave.map { CGPoint(x: x($0.time, width), y: Self.middle - Self.reach * 0.8 * $0.value) }
+            let bottoms = tops.reversed().map { CGPoint(x: $0.x, y: 2 * Self.middle - $0.y) }
+            var shape = Path()
+            shape.move(to: tops[0])
+            SpotReadingCard.smoothLine(&shape, through: tops)
+            shape.addLine(to: bottoms[0])
+            SpotReadingCard.smoothLine(&shape, through: bottoms)
+            shape.closeSubpath()
+            context.fill(shape, with: .color(.white.opacity(0.10)))
         }
 
         // Minute marks
@@ -325,7 +324,8 @@ struct SpotSegmentsCard: View {
             mark += every
         }
 
-        // Bars
+        // Bars; the top of each one, for the topics that sit on it
+        var tops = Array(repeating: Self.middle, count: binCount)
         for (i, bin) in sums.enumerated() {
             let left = Self.inset + CGFloat(i) * binWidth + 1
             let barWidth = max(2, binWidth - 2)
@@ -345,6 +345,7 @@ struct SpotSegmentsCard: View {
                              with: .color(SegmentWords.color(mood)))
                 y += h
             }
+            tops[i] = Self.middle - CGFloat(total(bin, SegmentWords.up)) * unit
             if i == pickedBin {
                 context.stroke(Path(CGRect(x: left - 1, y: Self.middle - Self.reach - 2, width: barWidth + 2,
                                            height: Self.reach * 2 + 4)), with: .color(.white.opacity(0.5)), lineWidth: 1)
@@ -355,14 +356,16 @@ struct SpotSegmentsCard: View {
         zero.addLine(to: CGPoint(x: width - Self.inset, y: Self.middle))
         context.stroke(zero, with: .color(.white.opacity(0.5)), lineWidth: 1)
 
-        // Topics along the top
+        // Topics on the bar of the time they came up, piled up when several share one
         if showsTopics, let topics = store.run?.topics {
-            var lastX: CGFloat = -100
+            var piled = Array(repeating: 0, count: binCount)
             for topic in topics {
-                let px = x(topic.start_sec, width)
-                guard px - lastX >= 16, let emoji = topic.emoji else { continue }
-                context.draw(Text(emoji).font(.system(size: 13)), at: CGPoint(x: px, y: 10), anchor: .center)
-                lastX = px
+                guard let emoji = topic.emoji else { continue }
+                let bin = min(binCount - 1, max(0, Int(topic.start_sec / step)))
+                let center = Self.inset + (CGFloat(bin) + 0.5) * binWidth
+                let y = tops[bin] - 9 - CGFloat(piled[bin]) * 15
+                context.draw(Text(emoji).font(.system(size: 12)), at: CGPoint(x: center, y: max(8, y)), anchor: .center)
+                piled[bin] += 1
             }
         }
 
@@ -414,8 +417,8 @@ struct SpotSegmentsCard: View {
         }
     }
 
-    private func toggle(_ title: String, isOn: Binding<Bool>, alwaysOn: Bool = false) -> some View {
-        let on = alwaysOn || isOn.wrappedValue
+    private func toggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        let on = isOn.wrappedValue
         return Button {
             isOn.wrappedValue.toggle()
         } label: {
@@ -497,9 +500,10 @@ struct SpotSegmentsCard: View {
 
     static let info = """
         録音を、発言と音の区切りに全部分けて、1つずつにラベルを付けたものです（試作）。
-        ・棒: 1分ごと。和やか・ふざけ・褒めるなどは線より上、促す・叱責・怒り・不満などは線より下に積みます。高さは「強さの合計」か「件数」を切り替えられます。
+        ・棒: 1分ごと。和やか・ふざけ・褒めるなどは線より上、促す・叱責・怒り・不満などは線より下に積みます。高さは強さ（1〜3）の合計です。怒鳴った叱責 1 回は、穏やかな促し 3 回と同じ高さになります。
+        ・後ろの波: 話していた声。その人のふだんより張り詰めているほど広がります。
         ・雰囲気は「言葉の働き（指示・注意・責める…）」と「声の調子（穏やか・苛立ち・鋭い…）」の組み合わせから決めています。各行に両方が出ます。
-        ・声: 歌や声遊びなど、言葉でない声が聞こえた時間。体: 咳やくしゃみ。場面: そのとき何をしていたか。
+        ・声: 歌や声遊びなど、言葉でない声が聞こえた時間。体: 咳やくしゃみ。場面: そのとき何をしていたか。「話題」を押すと、話題の絵文字がその時間の棒の上に乗ります。
         棒を押すと、その時間の区切りが全部出て、再生できます。
         """
 }

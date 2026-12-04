@@ -140,7 +140,7 @@ struct SpotReadingCard: View {
     /// The voice drawn the way the stamp chart draws it (SpotTimelineChart, its default measure):
     /// how much more strained than the speaker's usual, in up to 120 steps of at least 2 seconds,
     /// each taking its strongest voice, neighbours averaged once, joined by a smooth curve.
-    private static func wave(_ voice: [VoicePoint], duration: Double) -> [(time: Double, value: CGFloat)] {
+    static func wave(_ voice: [VoicePoint], duration: Double) -> [(time: Double, value: CGFloat)] {
         let measure = VoiceMeasure.strain
         let values = voice.compactMap { measure.value($0) }.filter { $0 > 0 }.sorted()
         guard !voice.isEmpty, duration > 0 else { return [] }
@@ -165,7 +165,7 @@ struct SpotReadingCard: View {
     }
 
     /// A smooth curve through the points (Catmull-Rom, as the stamp chart's interpolation).
-    private static func smoothLine(_ path: inout Path, through points: [CGPoint]) {
+    static func smoothLine(_ path: inout Path, through points: [CGPoint]) {
         guard points.count > 1 else { return }
         for index in 0..<(points.count - 1) {
             let p0 = points[max(index - 1, 0)], p1 = points[index], p2 = points[index + 1]
