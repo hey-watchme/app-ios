@@ -514,7 +514,7 @@ struct DailyReportView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if series.current.isEmpty && series.previous.isEmpty {
                     Text(selectedMetric.isVibe
-                         ? "この期間の気分の値はまだありません"
+                         ? "この期間の\(MetricName.vibe)の値はまだありません"
                          : "この期間の録音では、「\(selectedMetric.name)」を数えていません")
                         .font(.subheadline)
                         .foregroundColor(Color(white: 0.56))

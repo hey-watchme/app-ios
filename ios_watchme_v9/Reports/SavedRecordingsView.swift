@@ -107,7 +107,7 @@ struct SavedRecordingsView: View {
                     Text(vibe.vibeText(signed: false))
                         .font(.system(size: 17, weight: .bold, design: .rounded))
                         .foregroundColor(Color.vibeScoreColor(for: vibe))
-                    Text("Vibe")
+                    Text(MetricName.vibe)
                         .font(.system(size: 10))
                         .foregroundColor(Color(white: 0.45))
                 }

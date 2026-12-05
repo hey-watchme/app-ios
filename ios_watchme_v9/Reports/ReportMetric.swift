@@ -18,7 +18,7 @@ struct ReportMetric: Identifiable, Hashable {
 
     var isVibe: Bool { eventTypes.isEmpty }
 
-    static let vibe = ReportMetric(id: "vibe", name: "気分", eventTypes: [])
+    static let vibe = ReportMetric(id: "vibe", name: MetricName.vibe, eventTypes: [])
 
     /// The axes of axes-and-score.md, as far as today's event types go. A mishap belongs to none yet.
     static let axes = [

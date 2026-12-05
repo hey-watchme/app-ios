@@ -195,7 +195,7 @@ struct ModernVibeCard: View {
         VStack(spacing: 12) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Vibe")
+                    Text(MetricName.vibe)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Color(white: 0.45))
                         .tracking(1.0)

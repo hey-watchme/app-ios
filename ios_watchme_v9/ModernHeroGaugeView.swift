@@ -50,9 +50,10 @@ struct ModernHeroGaugeView: View {
         }
         guard dashboardSummary != nil else {
             if isAnalysing {
-                return "The recording is being analysed. The day's Vibe and what happened will appear here."
+                return "録音を分析しています。終わると、この日の\(MetricName.vibe)と出来事がここに出ます。"
             }
-            return "Record a moment at home with the button below. The day's Vibe and what happened will appear here."
+            // Nothing recorded: the day below already says so (DayContentView)
+            return ""
         }
         return ""
     }

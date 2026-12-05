@@ -34,7 +34,7 @@ struct DailyActivityOverviewCard: View {
                 HStack(spacing: 6) {
                     areaPill("Behavior", color: .accentTeal)
                     areaPill("Emotion", color: .accentTealMuted)
-                    areaPill("Vibe", color: .accentTeal)
+                    areaPill(MetricName.vibe, color: .accentTeal)
                 }
             }
         }

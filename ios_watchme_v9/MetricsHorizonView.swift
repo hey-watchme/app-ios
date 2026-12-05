@@ -29,7 +29,7 @@ struct MetricsHorizonView: View {
         let vibeVal = vibeScore ?? 0.0
         let normVibe = min(max((vibeVal + 100) / 200, 0), 1)
         items.append(HorizonMetric(
-            title: "Vibe",
+            title: MetricName.vibe,
             value: String(format: "%.0f", vibeVal),
             caption: vibeVal > 50 ? "OPTIMAL" : (vibeVal > 0 ? "GOOD" : "NEEDS CARE"),
             progress: normVibe,
