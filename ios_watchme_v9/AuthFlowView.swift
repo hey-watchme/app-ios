@@ -101,12 +101,14 @@ private enum Onboarding {
     static let green = Color(red: 0.0, green: 0.67, blue: 0.38)  // #01AC61, the mock's green
     static let greenDark = Color(red: 0.05, green: 0.45, blue: 0.24)
 
+    /// Every page's headline: two lines, one fixed size (no shrinking to fit, so all four match). 38 pt keeps
+    /// the longest line (出来事が見える。) on one line on the narrowest iPhone.
     static func headline(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 40, weight: .black))
+            .font(.system(size: 38, weight: .black))
             .foregroundColor(ink)
             .lineSpacing(2)
-            .minimumScaleFactor(0.7)
+            .lineLimit(2)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -135,20 +137,31 @@ private struct GreenHill: Shape {
     }
 }
 
-/// A photo standing on the green hill, filling the rest of the page down to the footer.
+/// A photo standing on the green hill, filling the rest of the page down to the footer. The photo is as wide
+/// as the screen, so the cut-out edges of the people (shoulders, arms) are at the screen's edges and never
+/// show; when the page is short it is cut at the bottom, never at the heads.
 private struct PhotoOnHill: View {
     let image: String
+    /// Where the photo starts, as a share of the area: the hill shows above the heads.
+    var top: CGFloat = 0.12
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            GreenHill().fill(Onboarding.green)
-            Image(image)
-                .resizable()
-                .scaledToFit()
-                .frame(maxWidth: .infinity, alignment: .bottom)
+        GeometryReader { geometry in
+            let size = UIImage(named: image)?.size ?? CGSize(width: 1, height: 1)
+            let photoHeight = geometry.size.width * size.height / size.width
+            // A tall page: the photo stands on the bottom edge (its own cut-off bottom never shows).
+            // A short one: it starts at `top` and is cut at the bottom.
+            let photoTop = max(geometry.size.height * top, geometry.size.height - photoHeight)
+            ZStack(alignment: .top) {
+                GreenHill().fill(Onboarding.green)
+                Image(image)
+                    .resizable()
+                    .frame(width: geometry.size.width, height: photoHeight)
+                    .padding(.top, photoTop)
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+            .clipped()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .clipped()
         .accessibilityHidden(true)
     }
 }
@@ -260,7 +273,7 @@ private struct OnboardingMomentsPage: View {
             }
             .padding(.horizontal, 24)
             .padding(.top, 24)
-            PhotoOnHill(image: "onboarding-photo-laughing")
+            PhotoOnHill(image: "onboarding-photo-laughing", top: 0.03)
                 .padding(.top, 8)
         }
     }
