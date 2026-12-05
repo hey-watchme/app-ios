@@ -87,6 +87,13 @@ struct HeaderView: View {
             // 初回読み込み時に未読数を取得
             await updateUnreadCount()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .noticeArrived)) { _ in
+            Task { await updateUnreadCount() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openNotices)) { _ in
+            guard userAccountManager.isAuthenticated else { return }
+            showNotificationSheet = true
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             // アプリがフォアグラウンドに戻ったら未読数を更新
             Task {

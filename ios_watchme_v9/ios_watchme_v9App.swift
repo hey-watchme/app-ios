@@ -701,6 +701,12 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
             return []
         }
 
+        // A notice for this user (welcome, recording time, news): show it and refresh the bell's count
+        if (userInfo["action"] as? String) == "announcement" {
+            await MainActor.run { NotificationCenter.default.post(name: .noticeArrived, object: nil) }
+            return [.banner, .sound]
+        }
+
         // Only for the subject on screen
         if let targetSubjectId = (userInfo["subject_id"] ?? userInfo["device_id"]) as? String {
             let selectedSubjectId = UserDefaults.standard.string(forKey: "watchme_selected_device_id")
@@ -738,6 +744,12 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         // Permission check: Authenticated users only
         guard UserDefaults.standard.string(forKey: "current_user_id") != nil else {
             print("⚠️ [PUSH] Tap ignored (user not authenticated)")
+            return
+        }
+
+        // A notice for this user: open the notification screen
+        if (userInfo["action"] as? String) == "announcement" {
+            await MainActor.run { NotificationCenter.default.post(name: .openNotices, object: nil) }
             return
         }
 

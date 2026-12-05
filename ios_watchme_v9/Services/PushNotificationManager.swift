@@ -7,6 +7,8 @@
 
 import Foundation
 import Combine
+import UIKit
+import UserNotifications
 
 /// Centralized manager for handling all push notifications
 /// Design: Single Source of Truth pattern for scalability
@@ -151,4 +153,29 @@ class PushNotificationManager: ObservableObject {
             self?.latestUpdate = nil
         }
     }
+}
+
+
+/// Asking for permission to show notifications.
+/// The question is asked once, when the first recording has just been stopped: that is when
+/// "we will tell you when the analysis is done" means something. It is not asked at sign-in.
+/// The device token itself is registered at launch (AppDelegate) and needs no permission.
+enum PushPermission {
+    static func askIfNotAsked() {
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { settings in
+            guard settings.authorizationStatus == .notDetermined else { return }
+            center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+                guard granted else { return }
+                DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
+            }
+        }
+    }
+}
+
+extension NSNotification.Name {
+    /// A notice for this user arrived by push (welcome, recording time used up or back, news).
+    static let noticeArrived = NSNotification.Name("WatchMeNoticeArrived")
+    /// The user tapped such a push: open the notification screen.
+    static let openNotices = NSNotification.Name("WatchMeOpenNotices")
 }

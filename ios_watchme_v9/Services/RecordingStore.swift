@@ -202,6 +202,7 @@ final class RecordingStore: ObservableObject {
     func stopRecording() async {
         guard state.isRecording else { return }
         audioService.stopSession()   // state is updated from sessionEnded
+        PushPermission.askIfNotAsked()   // "we will tell you when the analysis is done"
     }
 
     /// Import an audio or video file: cut it into 5-minute chunks stamped with when it was
