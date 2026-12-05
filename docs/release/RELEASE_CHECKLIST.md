@@ -19,12 +19,13 @@
 - [ ] **Signing**: Automatic（Distribution証明書）
 - [ ] **Deployment Target**: iOS 18.0以上
 - [ ] **Supported Devices**: iPhone only（iPadは未対応）
-- [ ] **ウィジェット拡張 `RecordingWidget`**（`com.watchme.watchme.RecordingWidget`、2026-11-25 追加。録音中のロック画面のライブアクティビティ）が、アーカイブで配布用に署名されているか。開発用は自動署名で通ったが、配布用は初回のアーカイブで未確認。App ID が足りなければ Apple Developer で作る
+- [x] **ウィジェット拡張 `RecordingWidget`**（2026-12-06 の 1.0 (10) で配布用に署名でき、App Store Connect へのアップロードが通った）（`com.watchme.watchme.RecordingWidget`、2026-11-25 追加。録音中のロック画面のライブアクティビティ）が、アーカイブで配布用に署名されているか。開発用は自動署名で通ったが、配布用は初回のアーカイブで未確認。App ID が足りなければ Apple Developer で作る
 
 ### バージョン情報
 
 - [ ] **Version**: `1.0`（メジャー.マイナー.パッチ）
-- [ ] **Build**: 前回より大きい番号（例: `1`, `2`, `3`...）
+- [ ] **Build**: 前回より大きい番号。`CURRENT_PROJECT_VERSION`（プロジェクトの設定）だけを上げる。本体の Info.plist とウィジェット拡張は同じ値を使う（2026-12-06 に揃えた。食い違うとアップロードで弾かれる）。2026-12-06 時点の最新は `10`
+- [ ] **Release でコンパイルが通るか**: `#if DEBUG` の中だけにある変数を、Release でも使っていないか（2026-12-06 に一度引っかかった）。アーカイブの前に `xcodebuild -configuration Release` で確かめる
 - [ ] **Display Name**: `WatchMe`
 
 ### Info.plist確認
