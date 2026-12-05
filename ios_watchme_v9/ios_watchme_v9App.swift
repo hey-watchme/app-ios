@@ -447,17 +447,15 @@ struct MainAppView: View {
 
     private var initialView: some View {
         ZStack {
-            LoopingVideoBackgroundView(
-                resourceName: "app-opening-video_001",
-                fallbackColor: Color.darkBase
-            )
-            .ignoresSafeArea()
-            
+            // Black with the white logo until the logo movie is made (2026-12-05: the old opening video, from the
+            // previous product, was taken out). The movie can go back in with LoopingVideoBackgroundView.
+            Color.black.ignoresSafeArea()
+
             VStack(spacing: 0) {
                 Spacer()
 
                 // ロゴを中央に配置
-                Image("WatchMeLogo")
+                Image("WatchMeLogoWhite")
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 200, height: 70)
