@@ -26,9 +26,8 @@ struct SpotDetailView: View {
     @State private var isSaving = false
     /// This recording's printable report on the web app (app.hey-watch.me), while it is shown
     @State private var webReport: URL?
-    #if DEBUG
+    /// The speech and voice card is folded until asked for (shown in release builds too).
     @State private var showsConversationMetrics = false
-    #endif
 
     private let rawPreviewCharacterLimit = 4_000
     private let rawLargeContentThreshold = 12_000
