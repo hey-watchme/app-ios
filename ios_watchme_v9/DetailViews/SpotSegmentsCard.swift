@@ -629,7 +629,7 @@ struct SpotSegmentsCard: View {
                     chip(word)
                 }
                 if s.kind == "speech", let act = s.act {
-                    chip("言葉: \(SegmentWords.acts[act] ?? act)\(s.harsh ? "（きつい）" : "")")
+                    chip("言葉: \(SegmentWords.acts[act] ?? act)\(s.harsh ? "（強い言い方）" : "")")
                 }
                 if let tone = s.tone {
                     chip("声: \(SegmentWords.tones[tone] ?? tone)")

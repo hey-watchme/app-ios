@@ -315,9 +315,9 @@ private struct OnboardingChangePage: View {
         VStack(alignment: .leading, spacing: 0) {
             Onboarding.headline("心の変化が\n見える")
                 .padding(.top, 16)
-            chart(title: "あたたかい場面", values: warm, color: Onboarding.green)
+            chart(title: "ポジティブな場面", values: warm, color: Onboarding.green)
                 .padding(.top, 28)
-            chart(title: "きつい場面", values: hard, color: Onboarding.ink)
+            chart(title: "ネガティブな場面", values: hard, color: Onboarding.ink)
                 .padding(.top, 24)
             Text("毎日の記録を重ねると、家族のやりとりの移り変わりが見えてきます。")
                 .font(.system(size: 15, weight: .medium))
