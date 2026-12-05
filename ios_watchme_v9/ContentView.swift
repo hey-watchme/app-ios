@@ -34,8 +34,8 @@ struct ContentView: View {
     /// The day the home opened on by itself (the newest day with a recording). While the
     /// person stays on it, coming back to the app moves on to a newer one.
     @State private var autoSelectedDate: String?
-    /// The day of a recording made in this session, which may not have reached the server yet.
-    @State private var recordedHereDate: String?
+    /// The subject and day of a recording made in this session, which may not have reached the server yet.
+    @State private var recordedHere: (subjectId: String, localDate: String)?
     /// False until the day to open on is known; the pager waits rather than show today first.
     @State private var startDayKnown: Bool
 
@@ -142,12 +142,6 @@ struct ContentView: View {
                         // 実デバイス未連携時のガイドオーバーレイは廃止
                     }
                     .id(subjectManager.selectedSubjectID) // デバイスIDで再構築を制御
-                    .onChange(of: subjectManager.selectedSubjectID) { oldValue, newValue in
-                        if oldValue != newValue && newValue != nil {
-                            // デバイスが変更されたら日付範囲をリセット
-                            initializeDateRange()
-                        }
-                    }
 
                 case .error(let errorMessage):
                     // エラーが発生した
@@ -236,6 +230,13 @@ struct ContentView: View {
                 AudioKeepPromptView(store: audioKeep)
             }
         )
+        // Another subject chosen: open on its newest day with a recording, as at launch. Attached
+        // here, not to the pager, which is rebuilt per subject (.id) and so never saw the change.
+        .onChange(of: subjectManager.selectedSubjectID) { oldValue, newValue in
+            if oldValue != newValue && newValue != nil {
+                initializeDateRange()
+            }
+        }
         .onAppear {
             // デバイス初期化処理はMainAppViewの認証成功時に実行済み
             // 日付範囲の初期化
@@ -256,8 +257,8 @@ struct ContentView: View {
             let today = LocalDate.today(timezone: subjectManager.selectedTimezone)
             selectedLocalDate = today
             autoSelectedDate = today
-            recordedHereDate = today
             if let subjectId = subjectManager.selectedSubjectID {
+                recordedHere = (subjectId, today)
                 Self.rememberNewestDay(today, subjectId: subjectId)
             }
         }
@@ -356,6 +357,7 @@ struct ContentView: View {
             return
         }
         let today = LocalDate.today(timezone: subjectManager.selectedTimezone)
+        let recordedHereDate = recordedHere?.subjectId == subjectId ? recordedHere?.localDate : nil
         let newest = min(max(rows.first?.local_date ?? today, recordedHereDate ?? ""), today)
         await MainActor.run {
             guard subjectManager.selectedSubjectID == subjectId else { return }

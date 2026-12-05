@@ -32,7 +32,7 @@ struct DayContentView: View {
 
             // The picture: each recording, newest first
             if blocks.isEmpty {
-                Text("この日の録音はまだありません。下の録音ボタンから録ると、ここに録音の流れが出ます")
+                Text("この日の分析結果はまだありません。")
                     .font(.system(size: 13))
                     .foregroundColor(Color(white: 0.5))
                     .fixedSize(horizontal: false, vertical: true)
