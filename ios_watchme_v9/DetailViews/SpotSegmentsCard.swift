@@ -225,9 +225,15 @@ struct SpotSegmentsCard: View {
         }
     }
 
-    private var duration: Double {
-        max(store.run?.audio_seconds ?? 0, store.segments.map(\.end_sec).max() ?? 0, 60)
+    /// The length of what was recorded.
+    private var recorded: Double {
+        max(store.run?.audio_seconds ?? 0, store.segments.map(\.end_sec).max() ?? 0)
     }
+
+    /// The length the chart spans: at least ten minutes, so a short recording is a few narrow bars at the left
+    /// instead of one bar across the card (as the printable report, web SpotReport).
+    private var duration: Double { max(recorded, Self.shortestAxis) }
+    private static let shortestAxis: Double = 10 * 60
 
     /// Seconds a bar covers: a minute, two for a recording over 35 minutes (as in the printable report).
     private var step: Double { duration > 35 * 60 ? 120 : 60 }
@@ -245,7 +251,7 @@ struct SpotSegmentsCard: View {
         }
         .task(id: recordedAt) {
             await store.load(subjectId: subjectId, recordedAt: recordedAt)
-            wave = SpotReadingCard.wave(VoicePoint.parse(metricsRaw: metricsRaw), duration: duration)
+            wave = SpotReadingCard.wave(VoicePoint.parse(metricsRaw: metricsRaw), duration: max(recorded, 1))
         }
     }
 
