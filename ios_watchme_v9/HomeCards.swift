@@ -107,6 +107,8 @@ enum ActivitySeen {
 extension NSNotification.Name {
     /// A finished result was marked as seen: the activity card reads the list again.
     static let activitySeen = NSNotification.Name("activitySeen")
+    /// A recording was deleted (SpotDetailView): the day it belonged to is read again
+    static let recordingDeleted = NSNotification.Name("recordingDeleted")
 }
 
 /// The shape every notice at the top of the home shares (the activity card, the open questions,

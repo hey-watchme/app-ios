@@ -677,6 +677,14 @@ class NetworkManager: ObservableObject {
         return try JSONDecoder().decode(SubjectRemoval.self, from: data)
     }
 
+    /// DELETE /subjects/{id}/recordings/{recorded_at}: an owner deletes one recording, its audio and its analysis.
+    func deleteRecording(subjectId: String, recordedAt: String) async throws {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._")
+        let when = recordedAt.addingPercentEncoding(withAllowedCharacters: allowed) ?? recordedAt
+        _ = try await accountRequest(method: "DELETE", path: "/subjects/\(subjectId.lowercased())/recordings/\(when)")
+    }
+
     /// DELETE /subjects/{id}/members/{user_id}: an owner takes another account off a shared subject.
     func removeSubjectMember(subjectId: String, userId: String) async throws {
         _ = try await accountRequest(method: "DELETE",

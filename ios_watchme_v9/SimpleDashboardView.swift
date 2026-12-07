@@ -389,6 +389,7 @@ struct SimpleDashboardView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             refreshCurrentDayIfNeeded(reason: "significantTimeChange")
         }
+        .onReceive(NotificationCenter.default.publisher(for: .recordingDeleted)) { _ in refreshTrigger += 1 }
         // A recording opened from anywhere marks its notices as seen (SpotDetailView)
         .onReceive(NotificationCenter.default.publisher(for: .activitySeen)) { _ in activitySeen = ActivitySeen.load() }
         .sheet(item: $selectedSpotForDetail) { spot in

@@ -112,19 +112,24 @@ struct InfoButton: View {
         .buttonStyle(.plain)
         .accessibilityLabel("見方")
         .popover(isPresented: $shown) {
-            // A balloon with room around the words: one paragraph per line of the text, a gap between them
-            VStack(alignment: .leading, spacing: 12) {
-                ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
-                    Text(paragraph)
-                        .font(.system(size: 14))
-                        .foregroundColor(Color(white: 0.9))
-                        .lineSpacing(4)
-                        .fixedSize(horizontal: false, vertical: true)
+            // A balloon with room around the words: one paragraph per line of the text, a gap between them.
+            // A long text scrolls inside the balloon instead of reaching the edges of the screen.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
+                        Text(paragraph)
+                            .font(.system(size: 14))
+                            .foregroundColor(Color(white: 0.9))
+                            .lineSpacing(4)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .frame(width: 270, alignment: .leading)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 20)
             }
-            .frame(width: 270, alignment: .leading)
-            .padding(.horizontal, 22)
-            .padding(.vertical, 20)
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: 380)
             .presentationCompactAdaptation(.popover)
             .presentationBackground(Color.darkElevated)
         }

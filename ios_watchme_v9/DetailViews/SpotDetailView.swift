@@ -16,6 +16,8 @@ struct SpotDetailView: View {
 
     @Environment(\.dismiss) var dismiss
     @EnvironmentObject var dataManager: SupabaseDataManager
+    @EnvironmentObject var subjectManager: SubjectManager
+    @EnvironmentObject var userAccountManager: UserAccountManager
     @State private var rawSectionsLoadedFull: Set<String> = []
     @StateObject private var eventsStore = SpotEventsStore()
     @StateObject private var segmentsStore = SpotSegmentsStore()
@@ -28,6 +30,8 @@ struct SpotDetailView: View {
     @State private var webReport: URL?
     /// The speech and voice card is folded until asked for (shown in release builds too).
     @State private var showsConversationMetrics = false
+    @State private var confirmsDelete = false
+    @State private var isDeleting = false
 
     private let rawPreviewCharacterLimit = 4_000
     private let rawLargeContentThreshold = 12_000
@@ -85,6 +89,8 @@ struct SpotDetailView: View {
 
                     // 4. The data: measurements and raw results, folded away at the bottom
                     dataSection
+
+                    deleteSection
 
                     Spacer()
                         .frame(height: 40)
@@ -163,6 +169,55 @@ struct SpotDetailView: View {
         } catch {
             print("❌ [SpotDetail] Saving failed: \(error)")
             ToastManager.shared.showError(title: "保存できませんでした", subtitle: error.localizedDescription)
+        }
+    }
+
+    // MARK: - Delete
+
+    /// An owner (who may record for the subject) can delete a recording once its analysis has finished.
+    /// Kept small at the very bottom: it is rarely needed and must not be tapped by mistake.
+    private var canDelete: Bool {
+        guard spotData.recordedAt != nil, !spotData.stages.isInProgress else { return false }
+        return subjectManager.subjects.first(where: { $0.subjectId.lowercased() == subjectId.lowercased() })?.isOwner ?? false
+    }
+
+    @ViewBuilder
+    private var deleteSection: some View {
+        if canDelete {
+            Button {
+                confirmsDelete = true
+            } label: {
+                Text(isDeleting ? "削除しています…" : "この録音を削除")
+                    .font(.system(size: 13))
+                    .foregroundColor(Color(white: 0.45))
+                    .underline()
+            }
+            .buttonStyle(.plain)
+            .disabled(isDeleting)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 24)
+            .confirmationDialog("この録音を削除しますか", isPresented: $confirmsDelete, titleVisibility: .visible) {
+                Button("削除する", role: .destructive) { Task { await deleteRecording() } }
+                Button("キャンセル", role: .cancel) {}
+            } message: {
+                Text("録音の音声と分析結果を削除します。元に戻せません。使った録音時間は戻りません。")
+            }
+        }
+    }
+
+    private func deleteRecording() async {
+        guard let recordedAt = spotData.recordedAt else { return }
+        isDeleting = true
+        defer { isDeleting = false }
+        do {
+            let network = NetworkManager(userAccountManager: userAccountManager, subjectManager: subjectManager)
+            try await network.deleteRecording(subjectId: subjectId, recordedAt: recordedAt)
+            NotificationCenter.default.post(name: .recordingDeleted, object: nil)
+            ToastManager.shared.showSuccess(title: "録音を削除しました")
+            dismiss()
+        } catch {
+            print("❌ [SpotDetail] Deleting failed: \(error)")
+            ToastManager.shared.showError(title: "削除できませんでした", subtitle: error.localizedDescription)
         }
     }
 
