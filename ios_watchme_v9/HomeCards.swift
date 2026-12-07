@@ -308,6 +308,9 @@ struct HomeRecordingCard: View {
             if !block.stages.isInProgress, let recordedAt = block.recordedAt {
                 SpotSegmentsCard(subjectId: block.subjectId, recordedAt: recordedAt, subjectName: nil,
                                  metricsRaw: block.metricsRaw, store: segmentsStore, embedded: true)
+                    // The chart on the card does nothing by itself: a tap on it opens the recording
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onOpen)
                     .transition(.opacity)
             }
             if !block.stages.isInProgress, segmentsStore.loaded, segmentsStore.run == nil,
