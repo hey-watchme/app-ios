@@ -172,7 +172,7 @@ struct MainAppView: View {
 
     /// The sample banner shows whenever the sample is selected (always, for signed-out visitors).
     private var showSampleBanner: Bool {
-        subjectManager.isSampleSelected
+        subjectManager.isSampleSelected && !Showcase.isOn
     }
 
     /// Room the banner takes above the footer, so scrolling content can reach past it.

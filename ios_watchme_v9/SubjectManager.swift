@@ -58,6 +58,10 @@ final class SubjectManager: ObservableObject {
     /// The sample is on screen.
     var isSampleSelected: Bool { selectedEntry?.isDemo ?? (selectedSubjectID == Self.sampleSubjectID) }
 
+    /// What follows the sample's name on screen, so nobody takes it for a real person: "（見本）".
+    /// Empty for one's own subjects, and while screenshots for the store and the site are taken.
+    var sampleNameSuffix: String { isSampleSelected && !Showcase.isOn ? "（見本）" : "" }
+
     /// The subject a signed-in user records for when the sample is on screen: their own first.
     var ownRecordingSubject: SubjectEntry? {
         ownSubjects.first(where: { $0.canRecord })
@@ -466,4 +470,11 @@ enum SubjectManagerError: Error, LocalizedError {
         case .inviteRejected(let message): return message
         }
     }
+}
+
+/// Taking the screenshots for the store, the site and the handouts from the sample (platform
+/// docs/marketing/showcase-family.md): launched with `-showcase YES`, the sample shows without its
+/// banner and without "（見本）" after its name. Users cannot pass launch arguments, so their screens never change.
+enum Showcase {
+    static var isOn: Bool { UserDefaults.standard.bool(forKey: "showcase") }
 }

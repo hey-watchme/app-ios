@@ -134,7 +134,7 @@ struct HeaderView: View {
 
                 // 分析対象名（「さん」付き）
                 if let name = subject.name, !name.isEmpty {
-                    Text("\(name)さん")
+                    Text("\(name)さん\(subjectManager.sampleNameSuffix)")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(.white.opacity(0.95))
                 } else {

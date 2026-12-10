@@ -168,7 +168,7 @@ struct SubjectTabView: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     // 名前
                                     if let name = subject.name, !name.isEmpty {
-                                        Text(name)
+                                        Text(name + subjectManager.sampleNameSuffix)
                                             .font(.title3)
                                             .fontWeight(.bold)
                                             .foregroundColor(.white)
