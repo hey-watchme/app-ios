@@ -30,7 +30,7 @@ struct TimelineEvent: Identifiable {
 
     /// The emoji of an event with feeling in it; nil for the ones written as a small word.
     var emoji: String? {
-        ["reprimand": "😠", "conflict": "💢", "crying": "😢", "laughter": "😄", "praise": "👏", "joy": "😊"][type]
+        ["reprimand": "😠", "request": "☝️", "conflict": "💢", "crying": "😢", "laughter": "😄", "praise": "👏", "joy": "😊"][type]
     }
 
     /// The word for an event without an emoji (body sounds, a mishap).

@@ -89,7 +89,7 @@ struct HomeWhoToWhomCard: View {
             if !pairs.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Text("誰から誰へ")
+                        Text("この日のコミュニケーション")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundColor(.white)
                         Spacer()
