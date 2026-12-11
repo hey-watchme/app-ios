@@ -269,15 +269,16 @@ struct DailyReportView: View {
     /// extractor version of each), and their warm and hard events, low-confidence ones left out.
     /// Read in pages, like the runs, so a long period is not cut short.
     private func fetchStrips(subjectId: String, from: Date, to: Date) async -> [String: DayStripData] {
-        struct Run: Decodable { let local_date: String; let recorded_at: String; let extractor_version: String; let audio_seconds: Double? }
-        struct Spot: Decodable { let recorded_at: String; let local_time: String? }
+        // The recordings' newest segments runs and their counted segments (as the timeline, SpotSegmentsCard)
+        struct Run: Decodable { let local_date: String; let recorded_at: String; let version: String; let audio_seconds: Double? }
+        struct Spot: Decodable { let recorded_at: String; let local_time: String?; let duration: Double? }
         struct Row: Decodable {
             let recorded_at: String
-            let extractor_version: String
-            let seq: Int
-            let event_type: String
+            let version: String
             let start_sec: Double
-            let intensity: String?
+            let mood: String
+            let strength: Int
+            let involvement: String?
         }
         let client = SupabaseClientManager.shared.client
         let fromDate = Self.dayFormatter.string(from: from)
@@ -303,37 +304,32 @@ struct DailyReportView: View {
         }
 
         do {
-            async let runsTask: [Run] = pages("spot_event_runs", "local_date, recorded_at, extractor_version, audio_seconds") { $0 }
-            async let spotsTask: [Spot] = pages("spot_results", "recorded_at, local_time") { $0 }
-            async let rowsTask: [Row] = pages("spot_events", "recorded_at, extractor_version, seq, event_type, start_sec, intensity") {
-                $0.in("event_type", values: Array(DayStrip.emoji.keys)).neq("confidence", value: "low")
+            async let runsTask: [Run] = pages("spot_segment_runs", "local_date, recorded_at, version, audio_seconds") { $0 }
+            async let spotsTask: [Spot] = pages("spot_results", "recorded_at, local_time, duration:profile_result->recording->duration_seconds") { $0 }
+            async let rowsTask: [Row] = pages("spot_segments", "recorded_at, version, start_sec, mood, strength, involvement") {
+                $0.neq("mood", value: "neutral")
             }
             let (runs, spots, rows) = try await (runsTask, spotsTask, rowsTask)
 
+            // recorded_at is written the same way in all three tables (they share the key)
             var newest: [String: Run] = [:]
-            for run in runs where (newest[run.recorded_at]?.extractor_version ?? "") < run.extractor_version {
+            for run in runs where (newest[run.recorded_at]?.version ?? "") < run.version {
                 newest[run.recorded_at] = run
             }
-            let clocks = Dictionary(spots.compactMap { spot in
-                spot.local_time.flatMap(Self.localStart).map { (spot.recorded_at, Self.clockFormatter.string(from: $0)) }
-            }, uniquingKeysWith: { first, _ in first })
+            let spotOf = Dictionary(spots.map { ($0.recorded_at, $0) }, uniquingKeysWith: { first, _ in first })
 
             var days: [String: DayStripData] = [:]
             for run in newest.values.sorted(by: { $0.recorded_at < $1.recorded_at }) {
+                let spot = spotOf[run.recorded_at]
+                let clock = spot?.local_time.flatMap(Self.localStart).map { Self.clockFormatter.string(from: $0) }
                 days[run.local_date, default: DayStripData()].recordings.append(
-                    .init(recordedAt: run.recorded_at, clock: clocks[run.recorded_at], seconds: run.audio_seconds ?? 0))
+                    .init(recordedAt: run.recorded_at, clock: clock, seconds: spot?.duration ?? run.audio_seconds ?? 0))
             }
-            for row in rows where newest[row.recorded_at]?.extractor_version == row.extractor_version {
+            for row in rows where row.involvement != "bystander" && newest[row.recorded_at]?.version == row.version {
                 guard let date = newest[row.recorded_at]?.local_date else { continue }
-                days[date]?.events.append(.init(id: "\(row.recorded_at)-\(row.seq)", recordedAt: row.recorded_at,
-                                                start: row.start_sec, type: row.event_type, intensity: row.intensity))
+                days[date]?.marks.append(.init(recordedAt: row.recorded_at, start: row.start_sec, mood: row.mood, strength: row.strength))
             }
-            // In time order, so a later event is drawn over an earlier one
-            return days.mapValues { day in
-                var day = day
-                day.events.sort { ($0.recordedAt, $0.start) < ($1.recordedAt, $1.start) }
-                return day
-            }
+            return days
         } catch {
             print("❌ [DailyReport] Failed to fetch the days' pictures: \(error)")
             return [:]
@@ -970,6 +966,9 @@ struct DailyReportView: View {
         return Set(dailySummaries.map(\.date) + stripDays.keys.filter { $0 >= start }).sorted()
     }
 
+    /// The tallest minute of the period, so every day's strip is drawn to one scale.
+    private var stripScale: Double { stripDays.values.map(\.tallest).max() ?? 1 }
+
     /// One panel per day: the date and Vibe, and the day's picture as a thin strip.
     /// Pressing a panel opens the day, and from there its recordings.
     private var dayPanels: some View {
@@ -1029,9 +1028,9 @@ struct DailyReportView: View {
                 }
 
                 if let strip = stripDays[date], !strip.recordings.isEmpty {
-                    DayStrip(data: strip)
+                    DayStrip(data: strip, scale: stripScale)
                 } else {
-                    Text("出来事は数えていません")
+                    Text("この日は今の分析の形の録音がありません")
                         .font(.caption2)
                         .foregroundColor(Color(white: 0.45))
                         .padding(.vertical, 4)
