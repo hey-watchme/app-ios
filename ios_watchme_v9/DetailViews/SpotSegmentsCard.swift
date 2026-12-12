@@ -322,13 +322,13 @@ struct SpotSegmentsCard: View {
         let detail: String
         if let from {
             title = "\(SegmentWords.clock(from)) – \(SegmentWords.clock(from + step - 1))"
-            detail = "\(rows.count)件の区切り"
+            detail = "\(rows.count)件の発言"
         } else if showsHighlights {
             title = "ハイライト"
-            detail = "強かった区切り\(rows.count)件。棒を押すと、その時間の全部が出ます"
+            detail = "レベルの高かった発言\(rows.count)件。グラフを押すと、その時間の発言が出ます"
         } else {
             title = "録音の全体"
-            detail = "\(rows.count)件の区切り"
+            detail = "\(rows.count)件の発言"
         }
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 12) {
