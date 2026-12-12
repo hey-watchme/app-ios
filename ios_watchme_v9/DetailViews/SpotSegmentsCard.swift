@@ -124,6 +124,11 @@ enum SegmentWords {
     /// Drawn downwards from the line, in stacking order.
     static let down = ["teasing", "request", "reprimand", "anger", "upset"]
 
+    /// What one level of a kind counts for, as in the Vibe (platform backend/common/segments.py VIBE_WEIGHT):
+    /// a bar is as tall as the points it adds to or takes from the Vibe.
+    static let weight: [String: Double] = ["request": 0.5]
+    static func points(_ mood: String, level: Int) -> Double { Double(max(level, 1)) * (weight[mood] ?? 1) }
+
     static let moods = [
         "neutral": "ふつう", "warm": "和やか", "playful": "ふざけ・遊び", "praise": "褒める", "comfort": "なだめる",
         "apology": "謝る", "teasing": "からかい", "request": "促す", "reprimand": "叱責", "anger": "反発・怒り",
@@ -390,9 +395,9 @@ struct SpotSegmentsCard: View {
         for s in shown where s.mood != "neutral" {
             let bin = min(binCount - 1, Int(s.start_sec / step))
             if s.isBystander {
-                others[bin][SegmentWords.up.contains(s.mood) ? 0 : 1] += Double(max(s.strength, 1))
+                others[bin][SegmentWords.up.contains(s.mood) ? 0 : 1] += SegmentWords.points(s.mood, level: s.strength)
             } else {
-                sums[bin][s.mood, default: 0] += Double(max(s.strength, 1))
+                sums[bin][s.mood, default: 0] += SegmentWords.points(s.mood, level: s.strength)
             }
         }
         func total(_ bin: [String: Double], _ keys: [String]) -> Double { keys.reduce(0) { $0 + (bin[$1] ?? 0) } }

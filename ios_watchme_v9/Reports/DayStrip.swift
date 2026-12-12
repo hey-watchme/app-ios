@@ -45,7 +45,7 @@ struct DayStripData {
         for mark in marks {
             guard var bins = result[mark.recordedAt] else { continue }
             let i = min(bins.count - 1, max(0, Int(mark.start / Self.binSeconds)))
-            bins[i][mark.mood, default: 0] += Double(max(mark.strength, 1))
+            bins[i][mark.mood, default: 0] += SegmentWords.points(mark.mood, level: mark.strength)
             result[mark.recordedAt] = bins
         }
         return result
