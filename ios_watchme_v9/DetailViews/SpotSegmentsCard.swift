@@ -542,7 +542,7 @@ struct SpotSegmentsCard: View {
         let moods = (SegmentWords.up + SegmentWords.down).filter { present.contains($0) }
         return Menu {
             // A picker inside the menu: the chosen line gets the system's checkmark, and each mood its colour
-            Picker("雰囲気", selection: $moodFilter) {
+            Picker("種類", selection: $moodFilter) {
                 Text("すべて").tag(String?.none)
                 ForEach(moods, id: \.self) { mood in
                     Label {
@@ -658,10 +658,8 @@ struct SpotSegmentsCard: View {
     }
 
     static let info = """
-        録音を発言と音の区切りに分け、1つずつ雰囲気を付けたものです。
-        ・棒は1分ごと（長い録音は2分ごと）。線より上がポジティブ、下がネガティブで、高さは強さ（1〜3）の合計です。
-        ・灰色は、ほかの人どうしのやりとりです。数には入れません。
-        ・後ろの白い波は声の張り、下の帯はそのとき何をしていたかです。
-        棒を押すと、その時間の区切りが全部出ます。
+        この録音の中でどんなやりとりがあったかを、時間の流れに沿って表示しています。
+        色はやりとりの種類（褒める・促す・叱責 など）を表します。
+        グラフを押すと、その時間の発言を見られます。
         """
 }

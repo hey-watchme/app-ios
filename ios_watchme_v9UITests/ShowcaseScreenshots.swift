@@ -64,6 +64,17 @@ final class ShowcaseScreenshots: XCTestCase {
         shot("01-home")
         scroll(3, prefix: "01-home")
 
+        // An info bubble
+        for _ in 0..<4 { app.swipeDown(velocity: .slow); settle(0.5) }
+        let info = app.buttons["見方"].firstMatch
+        if info.exists && info.isHittable {
+            info.tap()
+            settle(1.5)
+            shot("04-info")
+            app.buttons["閉じる"].firstMatch.tap()
+            settle(1)
+        }
+
         // The first recording's detail
         let more = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "詳しく見る")).firstMatch
         for _ in 0..<6 where !more.isHittable { app.swipeDown(velocity: .slow); settle(1) }

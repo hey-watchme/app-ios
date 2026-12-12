@@ -101,7 +101,10 @@ struct InfoButton: View {
 
     var body: some View {
         Button {
-            shown = true
+            // The cover's own slide-up is turned off: the bubble fades in at the middle of the screen
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { shown = true }
         } label: {
             Image(systemName: "info.circle")
                 .font(.system(size: 14))
@@ -111,9 +114,38 @@ struct InfoButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("見方")
-        .popover(isPresented: $shown) {
-            // A balloon with room around the words: one paragraph per line of the text, a gap between them.
-            // A long text scrolls inside the balloon instead of reaching the edges of the screen.
+        // One bubble in the middle of the screen, the same for every info button (until 2026-12-12 a popover
+        // with an arrow from the button, which looked like two unrelated shapes). A tap anywhere closes it.
+        .fullScreenCover(isPresented: $shown) {
+            InfoBubble(paragraphs: paragraphs) {
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { shown = false }
+            }
+            .presentationBackground(.clear)
+        }
+    }
+
+    private var paragraphs: [String] {
+        text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+}
+
+/// The words of an info button, as a bubble in the middle of the screen over a dimmed background.
+private struct InfoBubble: View {
+    let paragraphs: [String]
+    let close: () -> Void
+    @State private var visible = false
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(visible ? 0.5 : 0)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture(perform: close)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel("閉じる")
+            // A long text scrolls inside the bubble instead of reaching the edges of the screen
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
@@ -124,19 +156,21 @@ struct InfoButton: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .frame(width: 270, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 22)
                 .padding(.vertical, 20)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: 380)
-            .presentationCompactAdaptation(.popover)
-            .presentationBackground(Color.darkElevated)
+            .frame(maxWidth: 320, maxHeight: 380)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(RoundedRectangle(cornerRadius: 16).fill(Color.darkElevated))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.1), lineWidth: 1))
+            .padding(.horizontal, 28)
+            .opacity(visible ? 1 : 0)
+            .scaleEffect(visible ? 1 : 0.96)
+            .onTapGesture(perform: close)
         }
-    }
-
-    private var paragraphs: [String] {
-        text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        .onAppear { withAnimation(.easeOut(duration: 0.18)) { visible = true } }
     }
 }
 
