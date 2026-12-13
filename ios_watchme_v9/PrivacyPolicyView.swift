@@ -19,7 +19,7 @@ struct PrivacyPolicyView: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        Text("最終更新日: 2026年12月5日")
+                        Text("最終更新日: 2026年12月13日")
                             .font(.caption)
                             .foregroundColor(.secondary)
 
@@ -129,12 +129,12 @@ struct PrivacyPolicyView: View {
 
                                 【Google（Gemini API）】
 
-                                • 録音を聞いての、場面・話している人・出来事の記録と、文字起こしの予備（音声、文字起こし、声の測定値、登録された分析対象の情報を送ります）
+                                • 文字起こしの予備（ElevenLabs で文字起こしができないときに、音声を送ります）
                                 • プライバシーポリシー: https://policies.google.com/privacy
 
                                 【OpenAI（API）】
 
-                                • 分析の文章、記録の整理、確認の質問の作成（文字起こし、上の記録、登録された分析対象の情報を送ります。音声は送りません）
+                                • 録音を聞いての、場面・話している人・やりとり・声や音の記録と、分析の文章、確認の質問の作成（音声、文字起こし、声の測定値、登録された分析対象の情報を送ります）
                                 • プライバシーポリシー: https://openai.com/policies/privacy-policy
 
                                 【Amazon Web Services（東京リージョン）】
