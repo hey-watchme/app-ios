@@ -45,19 +45,27 @@ enum RecordingLimits {
     }
 }
 
-/// This account's recording time this month (my_recording_quota() on the server).
-/// The month runs from the day the account was made; admins have no limit.
+/// This account's recording time (my_recording_quota() on the server). A plan that renews counts a month
+/// from the day the account was made; the free plan's time is given once, when the account is made
+/// (renews false, no period end; 2026-12-14). Admins have no limit.
 struct RecordingQuota: Decodable, Equatable {
     let plan: String
     let limitSeconds: Double?
     let usedSeconds: Double
     let remainingSeconds: Double?
-    let periodEnd: String
+    let periodEnd: String?
+    let renewsFlag: Bool?
 
     enum CodingKeys: String, CodingKey {
         case plan, limitSeconds = "limit_seconds", usedSeconds = "used_seconds",
-             remainingSeconds = "remaining_seconds", periodEnd = "period_end"
+             remainingSeconds = "remaining_seconds", periodEnd = "period_end", renewsFlag = "renews"
     }
+
+    /// Whether the time comes back (a monthly plan). A server from before 2026-12-14 sends no flag: monthly.
+    var renews: Bool { (renewsFlag ?? true) && periodEnd != nil }
+
+    /// "今月の録音" for a monthly plan, "無料の録音" for time given once.
+    var timeLabel: String { renews ? "今月の録音時間" : "無料の録音時間" }
 
     var isUnlimited: Bool { remainingSeconds == nil }
 
@@ -72,6 +80,7 @@ struct RecordingQuota: Decodable, Equatable {
 
     /// When the month starts again, e.g. "12/10".
     var renewsOn: String {
+        guard let periodEnd else { return "" }
         let parser = ISO8601DateFormatter()
         parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let date = parser.date(from: periodEnd) ?? {
@@ -95,11 +104,17 @@ struct RecordingQuota: Decodable, Equatable {
     /// One line for the recording screen.
     var summary: String {
         guard let remaining = remainingSeconds, let limit = limitSeconds else { return "" }
+        if !renews {
+            return "無料の録音 残り\(Self.duration(remaining)) / \(Self.duration(limit))"
+        }
         return "今月の録音 残り\(Self.duration(remaining)) / \(Self.duration(limit))（次回更新日 \(renewsOn)）"
     }
 
     var usedUpMessage: String {
-        "今月の録音時間（\(Self.duration(limitSeconds ?? 0))）を使い切りました。次回更新日（\(renewsOn)）から再び録音できます"
+        if !renews {
+            return "無料の録音時間（\(Self.duration(limitSeconds ?? 0))）を使い切りました。これまでの記録は、いつでもご覧いただけます"
+        }
+        return "今月の録音時間（\(Self.duration(limitSeconds ?? 0))）を使い切りました。次回更新日（\(renewsOn)）から再び録音できます"
     }
 
     static func fetch() async -> RecordingQuota? {

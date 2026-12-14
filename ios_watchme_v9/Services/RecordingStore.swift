@@ -297,9 +297,11 @@ final class RecordingStore: ObservableObject {
             ToastManager.shared.showInfo(title: "録音を送っています", subtitle: "届き次第お知らせします")
         case .limitReached where quotaEndsSession:
             state.stoppedByQuota = true
+            let renews = state.quota?.renews ?? true
             ToastManager.shared.announce(
-                title: "今月の録音時間を使い切ったので録音を止めました",
-                subtitle: "ここまでの録音を送ります。\(state.quota?.renewsOn ?? "")から再び録音できます"
+                title: "\(state.quota?.timeLabel ?? "録音時間")を使い切ったので録音を止めました",
+                subtitle: renews ? "ここまでの録音を送ります。\(state.quota?.renewsOn ?? "")から再び録音できます"
+                                 : "ここまでの録音を送ります"
             )
         case .limitReached:
             ToastManager.shared.announce(

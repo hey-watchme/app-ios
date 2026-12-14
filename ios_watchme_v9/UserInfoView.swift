@@ -247,9 +247,11 @@ struct UserInfoView: View {
                             if let quota {
                                 InfoListRow(label: "プラン", value: quota.planLabel)
                                 RecordingUsageMeter(quota: quota)
-                                InfoListRow(label: "次回更新日", value: quota.renewsOn)
+                                if quota.renews {
+                                    InfoListRow(label: "次回更新日", value: quota.renewsOn)
+                                }
                             } else {
-                                InfoListRow(label: "今月の録音時間", value: "読み込み中…", valueColor: Color(white: 0.56))
+                                InfoListRow(label: "録音時間", value: "読み込み中…", valueColor: Color(white: 0.56))
                             }
                             InfoListRow(label: "1 回の録音の上限", value: "\(RecordingLimits.maxMinutes)分", showDivider: false)
                         }
@@ -393,7 +395,7 @@ private struct RecordingUsageMeter: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("今月の録音時間")
+                Text(quota.timeLabel)
                     .font(.subheadline)
                     .foregroundColor(Color(white: 0.56))
                 Spacer()
