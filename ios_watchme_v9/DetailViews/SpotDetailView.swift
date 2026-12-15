@@ -21,6 +21,7 @@ struct SpotDetailView: View {
     @State private var rawSectionsLoadedFull: Set<String> = []
     @StateObject private var eventsStore = SpotEventsStore()
     @StateObject private var segmentsStore = SpotSegmentsStore()
+    @State private var heardPeople: [HeardPerson] = []
     /// The data section is folded until asked for.
     @State private var showsData = false
     /// Whether the user saved this recording (spot_bookmarks); nil until known or when it cannot be saved.
@@ -85,6 +86,16 @@ struct SpotDetailView: View {
                             SpotEventsCard(subjectId: spotData.subjectId, recordedAt: recordedAt, localTime: spotData.localTime,
                                            metricsRaw: spotData.metricsRaw, store: eventsStore, part: .list)
                         }
+                    }
+
+                    // Who the analysis heard in this recording, with their voices (how the app heard it)
+                    if let recordedAt = spotData.recordedAt, segmentsStore.run != nil {
+                        PeopleHeardCard(people: heardPeople)
+                            .task(id: "\(recordedAt)-\(segmentsStore.segments.count)") {
+                                heardPeople = await DaySegmentsStore.people(
+                                    subjectId: spotData.subjectId, recordedAt: recordedAt,
+                                    version: segmentsStore.run?.version, fallback: segmentsStore.segments.map(\.who))
+                            }
                     }
 
                     // 4. The data: measurements and raw results, folded away at the bottom

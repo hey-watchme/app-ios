@@ -160,6 +160,12 @@ enum SegmentWords {
 
     static let involvements = ["did": "した", "received": "受けた", "unknown": "相手は不明", "bystander": "ほかの人どうし"]
 
+    /// Stamps for the sounds of the voice, where they are listed (the home's "この日の出来事")
+    static let vocalStamps = [
+        "laughter": "😄", "giggle": "🤭", "crying": "😢", "sobbing": "😭", "whimper": "🥺", "scream": "😱",
+        "shriek": "😝", "vocal_play": "🗣", "sigh": "😮‍💨", "groan": "😩", "singing": "🎤", "humming": "🎶",
+    ]
+
     /// Stamps for the bodily sounds on the chart
     static let bodyStamps = [
         "cough": "😷", "sneeze": "🤧", "throat_clearing": "🗣️", "hiccup": "😮", "sniffing": "👃", "yawn": "🥱",
