@@ -50,12 +50,18 @@ struct DayContentView: View {
             // counted from the same segments as the recordings' timelines (DaySegments.swift).
             HomeDigestCard(blocks: blocks)
             if let subjectId {
-                HomeEventRankingCard(store: daySegments)
-                HomeWhoToWhomCard(store: daySegments)
-                PeopleHeardCard(people: daySegments.people, subtitle: "\(daySegments.recordings)件の録音から")
-                    .task(id: "\(subjectId)-\(localDate)-\(refreshKey)") {
-                        await daySegments.load(subjectId: subjectId, localDate: localDate)
+                VStack(spacing: 16) {
+                    if daySegments.loaded {
+                        HomeEventRankingCard(store: daySegments)
+                        HomeWhoToWhomCard(store: daySegments)
+                        PeopleHeardCard(people: daySegments.people, subtitle: "\(daySegments.recordings)件の録音から")
+                    } else if !blocks.isEmpty {
+                        DayCardsSkeleton()
                     }
+                }
+                .task(id: "\(subjectId)-\(localDate)-\(refreshKey)") {
+                    await daySegments.load(subjectId: subjectId, localDate: localDate)
+                }
             }
         }
     }

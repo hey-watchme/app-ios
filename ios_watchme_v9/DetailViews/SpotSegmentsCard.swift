@@ -137,7 +137,7 @@ enum SegmentWords {
     static let acts = [
         "talk": "話す", "instruct": "指示", "check": "確認", "correct": "注意", "blame": "責める", "praise": "褒める",
         "joke": "冗談・遊び", "tease": "からかい", "affection": "親しみ", "comfort": "なだめる", "apology": "謝る",
-        "protest": "言い返す・不満", "distress": "つらさを言う", "none": "言葉なし",
+        "protest": "言い返す", "complain": "ぼやく・嘆く", "distress": "つらさを言う", "none": "言葉なし",
     ]
     static let tones = [
         "calm": "穏やか", "ordinary": "ふつう", "firm": "きっぱり", "cheerful": "弾んだ", "playful": "おどけた",
@@ -258,11 +258,32 @@ struct SpotSegmentsCard: View {
                 } else {
                     chartCard
                 }
+            } else if !store.loaded {
+                // Until the segments are read, the card's place is kept at its size, so what is under it does not
+                // jump down when the chart arrives (2026-12-14 owner: the screen moved too much)
+                placeholder
             }
         }
         .task(id: recordedAt) {
             await store.load(subjectId: subjectId, recordedAt: recordedAt)
             wave = SpotReadingCard.wave(VoicePoint.parse(metricsRaw: metricsRaw), duration: max(recorded, 1))
+        }
+    }
+
+    @ViewBuilder private var placeholder: some View {
+        if embedded {
+            SkeletonRectangle(height: Self.chartHeight, width: nil)
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                DetailCardHeader(icon: "mappin.and.ellipse", title: "TIMELINE", badge: "タイムライン", info: Self.info)
+                SkeletonRectangle(height: 30, width: 220)
+                SkeletonRectangle(height: Self.chartHeight, width: nil)
+                VStack(alignment: .leading, spacing: 8) {
+                    SkeletonRectangle(height: 18, width: 140)
+                    ForEach(0..<4, id: \.self) { _ in SkeletonRectangle(height: 44, width: nil) }
+                }
+            }
+            .detailCard()
         }
     }
 

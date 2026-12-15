@@ -46,11 +46,14 @@ final class DaySegmentsStore: ObservableObject {
     /// Everyone heard across the day's recordings, most segments first
     @Published private(set) var people: [HeardPerson] = []
     @Published private(set) var recordings = 0
+    /// False until the first load ends: the cards keep their place with a skeleton meanwhile
+    @Published private(set) var loaded = false
 
     private static let page = 1000
 
     func load(subjectId: String, localDate: String) async {
         let client = SupabaseClientManager.shared.client
+        defer { if !Task.isCancelled { loaded = true } }
         do {
             let runs: [Run] = try await client.from("spot_segment_runs")
                 .select("recorded_at, version, people")
@@ -347,6 +350,22 @@ struct PeopleHeardCard: View {
                 }
             }
             .detailCard()
+        }
+    }
+}
+
+
+/// The place of the day's three cards (what happened, who to whom, who was heard) while they are read.
+struct DayCardsSkeleton: View {
+    var body: some View {
+        VStack(spacing: 16) {
+            ForEach([6, 4, 3], id: \.self) { rows in
+                VStack(alignment: .leading, spacing: 12) {
+                    SkeletonRectangle(height: 16, width: 150)
+                    ForEach(0..<rows, id: \.self) { _ in SkeletonRectangle(height: 20, width: nil) }
+                }
+                .detailCard()
+            }
         }
     }
 }

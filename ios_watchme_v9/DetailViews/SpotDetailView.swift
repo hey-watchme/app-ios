@@ -79,7 +79,7 @@ struct SpotDetailView: View {
 
                     // 3. In detail: every event with its play button. A recording labelled segment by segment lists
                     // them in the card above instead (the same thing, newer), so this one is not shown twice.
-                    if segmentsStore.run == nil {
+                    if segmentsStore.loaded && segmentsStore.run == nil {
                         sectionHeader("詳しく")
 
                         if let recordedAt = spotData.recordedAt {
