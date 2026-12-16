@@ -10,6 +10,22 @@ import PhotosUI
 
 // MARK: - ユーザー情報ビュー
 struct UserInfoView: View {
+    /// "1.0 (10) · 12/16 1:30 ビルド": the version, the build number, and when this binary was built.
+    static var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        var built = ""
+        if let url = Bundle.main.executableURL,
+           let date = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "ja_JP")
+            f.dateFormat = "M/d H:mm"
+            built = " · \(f.string(from: date)) ビルド"
+        }
+        return "\(version) (\(build))\(built)"
+    }
+
     let userAccountManager: UserAccountManager
     @EnvironmentObject var dataManager: SupabaseDataManager
     @State private var showAccountSettings = false  // アカウント設定画面
@@ -255,6 +271,12 @@ struct UserInfoView: View {
                             }
                             InfoListRow(label: "1 回の録音の上限", value: "\(RecordingLimits.maxMinutes)分", showDivider: false)
                         }
+                    }
+
+                    // Which build this is: the version and when the app was built, so an old build on a phone can be
+                    // told from a new one (2026-12-16: a build installed from Xcode has no TestFlight dot)
+                    InfoListSection(title: "このアプリ") {
+                        InfoListRow(label: "バージョン", value: Self.appVersion, showDivider: false)
                     }
 
                 }
