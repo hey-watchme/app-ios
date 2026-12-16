@@ -72,6 +72,8 @@ struct SimpleDashboardView: View {
     // Starts as loading: the cache is empty when the page is created, so the first frame
     // is the skeleton rather than an empty day that then turns into the skeleton.
     @State private var isLoading = true
+    /// The top notices (the open questions) have been read for the day shown; the content waits for them
+    @State private var noticesReady = false
     @State private var lastLoadedSubjectID: String? = nil  // 最後に読み込んだ分析対象のID
 
     // Phase 2: フィルタ結果を@State変数で明示的に管理
@@ -151,6 +153,16 @@ struct SimpleDashboardView: View {
                         if isLoading {
                             SkeletonView()
                         } else {
+                            // The open questions sit at the top and are read on their own: until they are (or a
+                            // moment has passed), the skeleton stays and the content below is laid out unseen, so
+                            // nothing jumps down when the questions arrive (2026-12-14 owner: the home moved too much)
+                            if !noticesReady {
+                                SkeletonView()
+                                    .task(id: localDate) {
+                                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                                        noticesReady = true
+                                    }
+                            }
                             // 1. Notices: the activity (a recording sent, analysed, done) and the open questions,
                             // in one place and one shape (docs/product/screens.md)
                             VStack(spacing: 8) {
@@ -162,15 +174,20 @@ struct SimpleDashboardView: View {
                                     .transition(.opacity)
                                 }
                                 // Hidden when none are open
-                                QuestionsEntry(subjectId: subjectManager.selectedSubjectID, localDate: localDate, place: .dashboard)
+                                QuestionsEntry(subjectId: subjectManager.selectedSubjectID, localDate: localDate, place: .dashboard,
+                                               onLoaded: { noticesReady = true })
                             }
                             .padding(.horizontal, 20)
+                            .opacity(noticesReady ? 1 : 0)
+                            .frame(height: noticesReady ? nil : 0, alignment: .top)
 
                             // 2. The day itself: the same content the report opens (DayContentView)
                             DayContentView(subjectId: subjectManager.selectedSubjectID, localDate: localDate,
                                            summary: dashboardSummary, blocks: timeBlocks,
                                            onOpenSpot: { selectedSpotForDetail = $0 })
                             .padding(.horizontal, 20)
+                            .opacity(noticesReady ? 1 : 0)
+                            .frame(height: noticesReady ? nil : 0, alignment: .top)
                             .transition(.opacity)
 
                             Spacer(minLength: 100)
@@ -178,6 +195,7 @@ struct SimpleDashboardView: View {
                     }
                     .padding(.top, 8)
                     .animation(.easeInOut(duration: 0.3), value: isLoading)
+                    .animation(.easeInOut(duration: 0.25), value: noticesReady)
                     .animation(.easeInOut(duration: 0.3), value: dashboardSummary?.date)
                     .animation(.easeInOut(duration: 0.3), value: timeBlocks.count)
                 }
@@ -277,6 +295,7 @@ struct SimpleDashboardView: View {
             // 📊 Phase 5-B: 即座にローディング表示を開始
             await MainActor.run {
                 isLoading = true
+                noticesReady = false
             }
 
             // ✅ キャッシュミス → デバウンス処理を最適化
@@ -589,6 +608,7 @@ struct SimpleDashboardView: View {
         if showLoading {
             await MainActor.run {
                 isLoading = true
+                noticesReady = false
             }
         }
 

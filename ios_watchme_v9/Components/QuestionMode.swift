@@ -25,6 +25,8 @@ struct QuestionsEntry: View {
     /// The dashboard asks about the day it shows; the other days' questions wait on their own days.
     var localDate: String? = nil
     let place: Place
+    /// Called each time the list has been read (empty or not), so a screen can wait for it before showing itself
+    var onLoaded: (() -> Void)? = nil
 
     @EnvironmentObject private var subjectManager: SubjectManager
     @State private var questions: [FamilyQuestion] = []
@@ -99,9 +101,10 @@ struct QuestionsEntry: View {
     private func load() async {
         // Only owners answer; a view-only member is not asked.
         let isViewer = subjectManager.subjects.first(where: { $0.subjectId.lowercased() == subjectId?.lowercased() })?.isViewer ?? false
-        guard let subjectId, !isViewer else { questions = []; return }
+        guard let subjectId, !isViewer else { questions = []; onLoaded?(); return }
         let found = await QuestionService.open(subjectId: subjectId, recordedAt: recordedAt, scope: scope, localDate: localDate)
         withAnimation(.easeInOut(duration: 0.25)) { questions = found }
+        onLoaded?()
     }
 }
 
