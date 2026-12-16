@@ -51,6 +51,8 @@ final class AudioRecorderService: NSObject {
         var interrupted = false
         /// Start of chunk 0: the session's one result is keyed by it (sent with every chunk).
         var firstChunkAt: Date?
+        /// File of the chunk started last. A chunk never reuses it (see startChunk).
+        var lastFileName: String?
     }
 
     // MARK: - Publishers
@@ -185,9 +187,18 @@ final class AudioRecorderService: NSObject {
 
     private func startChunk() throws {
         guard var active = session else { return }
-        let now = Date()
-        let fileName = ChunkUploader.fileName(for: now, timezone: active.timezone)
-        let url = UploadJournal.documentsDirectory.appendingPathComponent(fileName)
+        var now = Date()
+        var fileName = ChunkUploader.fileName(for: now, timezone: active.timezone)
+        var url = UploadJournal.documentsDirectory.appendingPathComponent(fileName)
+        // A file (and its S3 key) is named by the second. A chunk started in the same second
+        // as the one before it wrote into the same file, and was deleted with it when that one
+        // was delivered: 5 minutes lost, and the session waited for them (2026-12-16). Such a
+        // chunk takes the next free second as its name and its time.
+        while fileName == active.lastFileName || FileManager.default.fileExists(atPath: url.path) {
+            now = Date(timeIntervalSince1970: floor(now.timeIntervalSince1970) + 1)
+            fileName = ChunkUploader.fileName(for: now, timezone: active.timezone)
+            url = UploadJournal.documentsDirectory.appendingPathComponent(fileName)
+        }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         let settings: [String: Any] = [
@@ -210,6 +221,7 @@ final class AudioRecorderService: NSObject {
             active.firstChunkAt = now
         }
         active.nextSequence += 1
+        active.lastFileName = fileName
         active.interrupted = false
         session = active
         recorder = next
