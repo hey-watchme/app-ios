@@ -2,66 +2,82 @@
 //  ReportMetric.swift
 //  ios_watchme_v9
 //
-//  What the report's trend chart can show besides the day's Vibe: the counted events,
-//  one kind at a time or added up per axis (platform docs/events.md,
-//  docs/product/axes-and-score.md). The numbers are the counts as they were counted;
-//  they are not divided by the length of the recordings.
+//  What the report's trend chart can show besides the day's Vibe. Every parameter is one the home's
+//  "この日の出来事" (DaySegments.swift) and the timeline's filter show, with the same name and counted the
+//  same way: segments of the newest version of each recording, one per segment for its kind of exchange,
+//  one per segment for each sound of the voice or the body (platform migration
+//  20261218000000_report_segment_counts.sql). A group draws several parameters at once, one line each.
+//  Until 2026-12-18 the chart counted the old events (spot_events: 口論, 楽しい場面...), names the rest of
+//  the app no longer uses.
 //
 
-import Foundation
+import SwiftUI
+
+/// One thing the report counts: a kind of exchange (mood) or a sound. `id` is the key the database
+/// returns ('m-anger', 's-laughter').
+struct ReportParameter: Identifiable, Hashable {
+    let id: String
+    let name: String
+    /// The kind of exchange, for its colour; nil for a sound
+    let mood: String?
+
+    static func mood(_ mood: String) -> ReportParameter {
+        ReportParameter(id: "m-\(mood)", name: SegmentWords.moods[mood] ?? mood, mood: mood)
+    }
+
+    static func sound(_ sound: String) -> ReportParameter {
+        ReportParameter(id: "s-\(sound)", name: SegmentWords.vocal[sound] ?? SegmentWords.body[sound] ?? sound, mood: nil)
+    }
+
+    /// Sounds in the order they are listed (the names come from SegmentWords)
+    static let vocalOrder = ["laughter", "giggle", "crying", "sobbing", "whimper", "scream", "shriek", "vocal_play",
+                             "sigh", "groan", "singing", "humming"]
+    static let bodyOrder = ["cough", "sneeze", "throat_clearing", "hiccup", "sniffing", "yawn", "burp"]
+
+    static let moods = (SegmentWords.up + SegmentWords.down).map(mood)
+    static let sounds = (vocalOrder + bodyOrder).map(sound)
+}
 
 struct ReportMetric: Identifiable, Hashable {
     let id: String
     let name: String
-    /// Event types added up; empty for Vibe.
-    let eventTypes: [String]
+    /// The parameters drawn, one line each; empty for Vibe.
+    let parameters: [ReportParameter]
 
-    var isVibe: Bool { eventTypes.isEmpty }
+    var isVibe: Bool { parameters.isEmpty }
+    var isGroup: Bool { parameters.count > 1 }
 
-    static let vibe = ReportMetric(id: "vibe", name: MetricName.vibe, eventTypes: [])
+    static let vibe = ReportMetric(id: "vibe", name: MetricName.vibe, parameters: [])
 
-    /// The axes of axes-and-score.md, as far as today's event types go. A mishap belongs to none yet.
-    static let axes = [
-        ReportMetric(id: "axis-trouble", name: "対人トラブル", eventTypes: ["reprimand", "conflict"]),
-        ReportMetric(id: "axis-positive", name: "肯定的な関わり", eventTypes: ["praise", "joy"]),
-        ReportMetric(id: "axis-expression", name: "感情の表出", eventTypes: ["crying", "laughter"]),
-        ReportMetric(id: "axis-body", name: "体調", eventTypes: ReportEvents.bodyTypes),
+    /// Several parameters seen together. Each line is still one parameter, counted as everywhere else.
+    static let groups = [
+        ReportMetric(id: "group-trouble", name: "対人トラブル",
+                     parameters: ["reprimand", "anger", "teasing", "request"].map(ReportParameter.mood)),
+        ReportMetric(id: "group-positive", name: "肯定的な関わり",
+                     parameters: ["warm", "playful", "praise", "comfort", "apology"].map(ReportParameter.mood)),
+        ReportMetric(id: "group-expression", name: "感情の表出",
+                     parameters: [ReportParameter.mood("upset")]
+                        + ["laughter", "giggle", "crying", "sobbing", "scream"].map(ReportParameter.sound)),
+        ReportMetric(id: "group-body", name: "体調",
+                     parameters: ["cough", "sneeze", "throat_clearing", "sniffing"].map(ReportParameter.sound)),
     ]
 
-    static let events = SpotEventsCard.typeOrder.map {
-        ReportMetric(id: $0, name: SpotEventsCard.typeNames[$0] ?? $0, eventTypes: [$0])
-    }
+    static let moods = ReportParameter.moods.map { ReportMetric(id: $0.id, name: $0.name, parameters: [$0]) }
+    static let sounds = ReportParameter.sounds.map { ReportMetric(id: $0.id, name: $0.name, parameters: [$0]) }
 }
 
-/// One row of spot_event_runs, as the report reads it.
-struct ReportEventRun: Decodable {
+/// What was counted on one local date (one row of report_segment_counts).
+struct ReportDayCounts: Decodable {
     let local_date: String
-    let recorded_at: String
-    let extractor_version: String
-    let audio_seconds: Double?
-    let counts: [String: Int]?
-}
+    let recordings: Int
+    let audio_seconds: Double
+    let counts: [String: Int]
 
-/// What was counted on one local date.
-struct ReportDayCounts {
-    /// Event type -> times. A type is present only when a recording of the day looked for it,
-    /// so "not looked for" (absent) and "looked for, none" (0) stay apart.
-    var counts: [String: Int] = [:]
-    var recordings = 0
-    var audioSeconds: Double = 0
-
-    /// Times the metric's events were counted; nil when no recording of the day looked for them.
-    func value(of metric: ReportMetric) -> Int? {
-        let lookedFor = metric.eventTypes.compactMap { counts[$0] }
-        return lookedFor.isEmpty ? nil : lookedFor.reduce(0, +)
-    }
+    /// Times the parameter was counted. A day with a recording counts every parameter, so absent is 0.
+    func value(of parameter: ReportParameter) -> Int { counts[parameter.id] ?? 0 }
 }
 
 enum ReportEvents {
-    static let bodyTypes = ["cough", "sneeze", "throat_clearing"]
-    /// Body sounds are counted from this extractor version on; earlier versions never looked for them.
-    static let bodyTypesSince = "events-v3"
-
     /// A length of audio in words: 42分, 1時間5分, 30秒.
     static func durationText(_ seconds: Double) -> String {
         let minutes = Int((seconds / 60).rounded())
@@ -69,26 +85,17 @@ enum ReportEvents {
         return minutes > 0 ? "\(minutes)分" : "\(Int(seconds))秒"
     }
 
-    /// The runs added up per local date. A recording analysed by more than one extractor
-    /// version counts once, by its newest version (as the detail screens do).
-    static func days(from runs: [ReportEventRun]) -> [String: ReportDayCounts] {
-        var newest: [String: ReportEventRun] = [:]  // recorded_at -> run
-        for run in runs where (newest[run.recorded_at]?.extractor_version ?? "") < run.extractor_version {
-            newest[run.recorded_at] = run
-        }
+    /// Distinct line colours for the parameters of a group: a kind of exchange keeps its own colour,
+    /// sounds take the next free colour of this list.
+    private static let soundColors: [Color] = [
+        Color(red: 0.98, green: 0.80, blue: 0.25), Color(red: 0.40, green: 0.75, blue: 0.98),
+        Color(red: 0.75, green: 0.55, blue: 0.98), Color(red: 0.98, green: 0.55, blue: 0.40),
+        Color(red: 0.55, green: 0.90, blue: 0.60), Color(red: 0.95, green: 0.50, blue: 0.75),
+    ]
 
-        var days: [String: ReportDayCounts] = [:]
-        for run in newest.values {
-            var day = days[run.local_date] ?? ReportDayCounts()
-            day.recordings += 1
-            day.audioSeconds += run.audio_seconds ?? 0
-            for type in SpotEventsCard.typeOrder
-            where run.extractor_version >= bodyTypesSince || !bodyTypes.contains(type) {
-                // A type the run looked for and did not find may be missing from its counts
-                day.counts[type, default: 0] += run.counts?[type] ?? 0
-            }
-            days[run.local_date] = day
-        }
-        return days
+    static func color(of parameter: ReportParameter, in metric: ReportMetric) -> Color {
+        if let mood = parameter.mood { return SegmentWords.color(mood) }
+        let soundIndex = metric.parameters.filter { $0.mood == nil }.firstIndex(of: parameter) ?? 0
+        return soundColors[soundIndex % soundColors.count]
     }
 }

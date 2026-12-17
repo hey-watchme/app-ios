@@ -4,8 +4,8 @@
 //
 //  Daily分析の推移レポート
 //
-//  The chart shows one metric at a time, chosen from its heading: the day's Vibe or the
-//  counted events (ReportMetric). The solid line is the selected period; the dashed line is
+//  The chart shows one metric at a time, chosen from its heading: the day's Vibe, one parameter
+//  counted as the home and the timeline count it, or a group of parameters drawn together (ReportMetric). The solid line is the selected period; the dashed line is
 //  the period before it, moved forward by the period's length so the two overlap day by day.
 //
 
@@ -36,9 +36,9 @@ struct DailyReportView: View {
     @State private var selectedMetric: ReportMetric = .vibe
     @State private var dailySummaries: [DashboardSummary] = []      // the selected period
     @State private var previousSummaries: [DashboardSummary] = []   // the period before it
-    @State private var eventDays: [String: ReportDayCounts] = [:]   // local_date -> counted events, both periods
+    @State private var eventDays: [String: ReportDayCounts] = [:]   // local_date -> counted segments, both periods
     @State private var stripDays: [String: DayStripData] = [:]      // local_date -> the day's picture, selected period
-    /// The counted events behind the balloon's number: the selected day and metric, in time order.
+    /// The segments behind the balloon's number: the selected day and parameter, in time order.
     @State private var balloonEvents: [BalloonEvent] = []
     @State private var balloonEventsKey = ""
 
@@ -48,8 +48,7 @@ struct DailyReportView: View {
         let start: Double      // seconds from the start of the recording
         let end: Double
         let clock: String      // local time of the event, HH:mm
-        let type: String
-        let intensity: String?
+        let strength: Int?
         let evidence: String?
     }
     @State private var isLoading = false
@@ -200,15 +199,15 @@ struct DailyReportView: View {
             startDate: starts.previous,
             endDate: today
         )
-        async let runsTask = fetchEventRuns(subjectId: subjectId, from: starts.previous, to: today)
+        async let countsTask = fetchCounts(subjectId: subjectId, from: starts.previous, to: today)
         async let stripsTask = fetchStrips(subjectId: subjectId, from: starts.current, to: today)
         let fetched = await summariesTask
-        let runs = await runsTask
+        let counts = await countsTask
         let strips = await stripsTask
         let results = fetched.filter { $0.date >= startString }
 
         #if DEBUG
-        print("📊 [DailyReport] Fetched \(results.count) daily records, \(fetched.count - results.count) of the period before, \(runs.count) event runs")
+        print("📊 [DailyReport] Fetched \(results.count) daily records, \(fetched.count - results.count) of the period before, \(counts.count) counted days")
         if !results.isEmpty {
             print("📊 [DailyReport] First date: \(results.first?.date ?? "unknown")")
             print("📊 [DailyReport] Last date: \(results.last?.date ?? "unknown")")
@@ -228,41 +227,26 @@ struct DailyReportView: View {
         // Days without a record are not listed; the chart keeps the full time axis by its domain
         dailySummaries = results
         previousSummaries = fetched.filter { $0.date < startString }
-        eventDays = ReportEvents.days(from: runs)
+        eventDays = Dictionary(counts.map { ($0.local_date, $0) }, uniquingKeysWith: { _, last in last })
         stripDays = strips
         selectedChartDate = nil
         isLoading = false
     }
 
-    /// The device's spot_event_runs between two local dates. Read in pages until the total
-    /// the server reports is reached: one response holds a limited number of rows, and a
-    /// short answer would silently lower the counts.
-    private func fetchEventRuns(subjectId: String, from: Date, to: Date) async -> [ReportEventRun] {
-        let client = SupabaseClientManager.shared.client
-        let pageSize = 1000
-        var rows: [ReportEventRun] = []
+    /// Each day's counts between two local dates, counted in the database by the home's rule
+    /// (report_segment_counts). On an error, none: part of the days would read as zero.
+    private func fetchCounts(subjectId: String, from: Date, to: Date) async -> [ReportDayCounts] {
+        struct Params: Encodable { let p_subject_id: String; let p_from: String; let p_to: String }
         do {
-            while true {
-                let response: PostgrestResponse<[ReportEventRun]> = try await client
-                    .from("spot_event_runs")
-                    .select("local_date, recorded_at, extractor_version, audio_seconds, counts", count: .exact)
-                    .eq("subject_id", value: subjectId)
-                    .gte("local_date", value: Self.dayFormatter.string(from: from))
-                    .lte("local_date", value: Self.dayFormatter.string(from: to))
-                    .order("recorded_at", ascending: true)
-                    .order("extractor_version", ascending: true)
-                    .range(from: rows.count, to: rows.count + pageSize - 1)
-                    .execute()
-                rows += response.value
-                if response.value.isEmpty { break }
-                if let total = response.count, rows.count >= total { break }
-            }
+            return try await SupabaseClientManager.shared.client
+                .rpc("report_segment_counts", params: Params(p_subject_id: subjectId,
+                                                              p_from: Self.dayFormatter.string(from: from),
+                                                              p_to: Self.dayFormatter.string(from: to)))
+                .execute().value
         } catch {
-            // Part of the rows would show counts that are too low; show none instead
-            print("❌ [DailyReport] Failed to fetch spot_event_runs: \(error)")
+            print("❌ [DailyReport] Failed to fetch the counts: \(error)")
             return []
         }
-        return rows
     }
 
     /// Each day's picture for the panels: the recordings whose events were looked for (newest
@@ -468,9 +452,8 @@ struct DailyReportView: View {
 
     // MARK: - Graph Section
 
-    /// local_date -> value of the selected metric, for both periods. A day without a value
-    /// (no recording, or no recording that looked for the events) has no entry: it is
-    /// missing, not zero.
+    /// local_date -> value of the selected metric (its first parameter), for both periods. A day
+    /// without a recording has no entry: it is missing, not zero.
     private var metricValues: [String: Double] {
         if selectedMetric.isVibe {
             let scored = (previousSummaries + dailySummaries).compactMap { summary in
@@ -478,17 +461,25 @@ struct DailyReportView: View {
             }
             return Dictionary(scored, uniquingKeysWith: { _, last in last })
         }
-        return eventDays.compactMapValues { $0.value(of: selectedMetric).map(Double.init) }
+        return values(of: selectedMetric.parameters[0])
+    }
+
+    private func values(of parameter: ReportParameter) -> [String: Double] {
+        eventDays.mapValues { Double($0.value(of: parameter)) }
     }
 
     /// The two lines of the chart: the selected period, and the period before it moved forward
     /// by the period's length.
     private var chartSeries: (current: [ChartPoint], previous: [ChartPoint]) {
+        series(of: metricValues)
+    }
+
+    private func series(of values: [String: Double]) -> (current: [ChartPoint], previous: [ChartPoint]) {
         let calendar = Calendar.current
         let starts = periodStarts
         var current: [ChartPoint] = []
         var previous: [ChartPoint] = []
-        for (date, value) in metricValues {
+        for (date, value) in values {
             guard let day = Self.dayFormatter.date(from: date) else { continue }
             if day >= starts.current {
                 current.append(ChartPoint(id: date, day: day, value: value))
@@ -511,7 +502,7 @@ struct DailyReportView: View {
                 if series.current.isEmpty && series.previous.isEmpty {
                     Text(selectedMetric.isVibe
                          ? "この期間の\(MetricName.vibe)の値はまだありません"
-                         : "この期間の録音では、「\(selectedMetric.name)」を数えていません")
+                         : "この期間の録音はまだありません")
                         .font(.subheadline)
                         .foregroundColor(Color(white: 0.56))
                         .frame(maxWidth: .infinity, alignment: .center)
@@ -521,13 +512,18 @@ struct DailyReportView: View {
                         digestBalloon(selected)
                     }
 
-                    trendChart(points: series.current, previous: series.previous, selected: selected)
-
-                    chartLegend(showsPrevious: !series.previous.isEmpty)
-                        .padding(.top, 10)
+                    if selectedMetric.isGroup {
+                        groupChart(selected: selected)
+                        groupLegend
+                            .padding(.top, 10)
+                    } else {
+                        trendChart(points: series.current, previous: series.previous, selected: selected)
+                        chartLegend(showsPrevious: !series.previous.isEmpty)
+                            .padding(.top, 10)
+                    }
 
                     if !selectedMetric.isVibe {
-                        Text("その日の録音で数えた回数です。録音の長さではならしていません。")
+                        Text("ホームの「この日の出来事」と同じ数え方です。録音ごとのタイムラインの区切りを、その日の分だけ数えました。録音の長さではならしていません。")
                             .font(.system(size: 11))
                             .foregroundColor(Color(white: 0.4))
                             .fixedSize(horizontal: false, vertical: true)
@@ -551,13 +547,18 @@ struct DailyReportView: View {
     private var metricMenu: some View {
         Menu {
             metricButton(.vibe)
-            Section("出来事のまとまり") {
-                ForEach(ReportMetric.axes) { metric in
+            Section("まとめて見る") {
+                ForEach(ReportMetric.groups) { metric in
                     metricButton(metric)
                 }
             }
-            Section("出来事") {
-                ForEach(ReportMetric.events) { metric in
+            Section("やりとり") {
+                ForEach(ReportMetric.moods) { metric in
+                    metricButton(metric)
+                }
+            }
+            Section("声と体の音") {
+                ForEach(ReportMetric.sounds) { metric in
                     metricButton(metric)
                 }
             }
@@ -717,6 +718,80 @@ struct DailyReportView: View {
         .frame(height: 190)
     }
 
+    /// A group: one line per parameter over the selected period (the period before is left out, so
+    /// the lines stay readable), each in its own colour.
+    private func groupChart(selected: ChartPoint?) -> some View {
+        let start = periodStarts.current
+        let end = Calendar.current.date(byAdding: .day, value: selectedPeriod.days, to: start) ?? start
+        let lines = selectedMetric.parameters.map { ($0, series(of: values(of: $0)).current) }
+        let axis = yAxis(for: lines.flatMap { $0.1.map(\.value) })
+        let labelStride = selectedPeriod.days <= 7 ? 1 : (selectedPeriod.days <= 30 ? 7 : 14)
+        let lastLabelDay = Calendar.current.date(byAdding: .day, value: -(selectedPeriod.days / 7), to: end) ?? end
+        let dotSize: CGFloat = selectedPeriod.days <= 7 ? 24 : (selectedPeriod.days <= 30 ? 12 : 4)
+        let days = lines.first?.1 ?? []
+
+        return Chart {
+            if let selected {
+                RuleMark(x: .value("選択", selected.midday))
+                    .foregroundStyle(Color.white.opacity(0.25))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            }
+            ForEach(lines, id: \.0.id) { parameter, points in
+                let color = ReportEvents.color(of: parameter, in: selectedMetric)
+                ForEach(points) { point in
+                    LineMark(x: .value("日付", point.midday), y: .value("回数", point.value),
+                             series: .value("項目", parameter.name))
+                        .foregroundStyle(color)
+                        .lineStyle(StrokeStyle(lineWidth: 2))
+                    PointMark(x: .value("日付", point.midday), y: .value("回数", point.value))
+                        .foregroundStyle(color)
+                        .symbolSize(dotSize)
+                }
+            }
+        }
+        .chartXScale(domain: start...end)
+        .chartYScale(domain: axis.domain)
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: axis.ticks) { _ in
+                AxisGridLine().foregroundStyle(Color.white.opacity(0.10))
+                AxisValueLabel().foregroundStyle(Color(white: 0.56))
+            }
+        }
+        .chartXAxis {
+            AxisMarks(values: .stride(by: .day, count: labelStride)) { value in
+                if labelStride == 1 || (value.as(Date.self).map { $0 <= lastLabelDay } ?? true) {
+                    AxisValueLabel(format: .dateTime.month(.defaultDigits).day(), centered: labelStride == 1)
+                        .foregroundStyle(Color(white: 0.56))
+                }
+            }
+        }
+        .chartOverlay { proxy in
+            GeometryReader { geometry in
+                if let anchor = proxy.plotFrame {
+                    let plot = geometry[anchor]
+                    Rectangle()
+                        .fill(Color.clear)
+                        .contentShape(Rectangle())
+                        .onTapGesture { location in
+                            guard let tapped: Date = proxy.value(atX: location.x - plot.minX) else { return }
+                            selectedChartDate = days.min {
+                                abs($0.midday.timeIntervalSince(tapped)) < abs($1.midday.timeIntervalSince(tapped))
+                            }?.id
+                        }
+                }
+            }
+        }
+        .frame(height: 210)
+    }
+
+    private var groupLegend: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), alignment: .leading)], alignment: .leading, spacing: 6) {
+            ForEach(selectedMetric.parameters) { parameter in
+                legendItem(parameter.name, color: ReportEvents.color(of: parameter, in: selectedMetric), dash: [])
+            }
+        }
+    }
+
     private func chartLegend(showsPrevious: Bool) -> some View {
         HStack(spacing: 16) {
             legendItem(selectedPeriod.rawValue, color: .accentTeal, dash: [])
@@ -764,7 +839,7 @@ struct DailyReportView: View {
                             .font(.subheadline)
                             .fontWeight(.bold)
                             .foregroundColor(vibeScoreColor(point.value))
-                    } else {
+                    } else if !selectedMetric.isGroup {
                         Text("\(selectedMetric.name) \(Int(point.value))回")
                             .font(.subheadline)
                             .fontWeight(.bold)
@@ -784,7 +859,7 @@ struct DailyReportView: View {
 
                 // A count only means something next to how much was recorded that day
                 if !selectedMetric.isVibe, let day = eventDays[point.id] {
-                    Text("録音 \(day.recordings)回・合計 \(ReportEvents.durationText(day.audioSeconds))")
+                    Text("録音 \(day.recordings)回・合計 \(ReportEvents.durationText(day.audio_seconds))")
                         .font(.caption2)
                         .foregroundColor(Color(white: 0.56))
                 }
@@ -796,6 +871,8 @@ struct DailyReportView: View {
                         .lineLimit(3, reservesSpace: true)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                } else if selectedMetric.isGroup {
+                    groupCounts(for: point)
                 } else {
                     eventLines(for: point)
                 }
@@ -812,7 +889,25 @@ struct DailyReportView: View {
             .accessibilityAddTraits(.isButton)
     }
 
-    /// The events counted for the selected day and metric, with the words that were heard.
+    /// A group's day: how many times each of its parameters was counted.
+    private func groupCounts(for point: ChartPoint) -> some View {
+        let day = eventDays[point.id]
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), alignment: .leading)], alignment: .leading, spacing: 4) {
+            ForEach(selectedMetric.parameters) { parameter in
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(ReportEvents.color(of: parameter, in: selectedMetric))
+                        .frame(width: 8, height: 8)
+                    Text("\(parameter.name) \(day?.value(of: parameter) ?? 0)回")
+                        .font(.caption)
+                        .foregroundColor(Color(white: 0.78))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 58, alignment: .topLeading)
+    }
+
+    /// The segments counted for the selected day and parameter, with the words that were heard.
     private func eventLines(for point: ChartPoint) -> some View {
         let key = "\(subjectManager.selectedSubjectID ?? "")|\(point.id)|\(selectedMetric.id)"
         let shown = 4
@@ -824,7 +919,7 @@ struct DailyReportView: View {
                     .font(.caption)
                     .foregroundColor(Color(white: 0.5))
             } else if balloonEvents.isEmpty {
-                Text("この日は数えられていません")
+                Text("この日はありませんでした")
                     .font(.caption)
                     .foregroundColor(Color(white: 0.5))
             } else {
@@ -833,14 +928,8 @@ struct DailyReportView: View {
                         Text(event.clock)
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundColor(Color(white: 0.55))
-                        if selectedMetric.eventTypes.count > 1 {
-                            Text(SpotEventsCard.typeNames[event.type] ?? event.type)
-                                .font(.caption2)
-                                .fontWeight(.semibold)
-                                .foregroundColor(.white)
-                        }
-                        if let intensity = event.intensity, intensity != "mild" {
-                            Text(intensity == "severe" ? "非常に強い" : "強め")
+                        if let strength = event.strength, strength >= 2 {
+                            Text(strength >= 3 ? "非常に強い" : "強め")
                                 .font(.caption2)
                                 .foregroundColor(.accentCoral)
                         }
@@ -866,59 +955,62 @@ struct DailyReportView: View {
         .task(id: key) { await loadBalloonEvents(key: key, localDate: point.id) }
     }
 
-    /// Same rows the day's detail counts: the newest extractor version of each recording,
-    /// low-confidence events left out.
+    /// The segments behind the day's count of one parameter: the newest version of each recording,
+    /// as report_segment_counts and the home count them.
     private func loadBalloonEvents(key: String, localDate: String) async {
-        guard let subjectId = subjectManager.selectedSubjectID, !selectedMetric.isVibe else { return }
-        struct Run: Decodable { let recorded_at: String; let extractor_version: String }
+        guard let subjectId = subjectManager.selectedSubjectID, let parameter = selectedMetric.parameters.first,
+              !selectedMetric.isGroup else { return }
+        struct Run: Decodable { let recorded_at: String; let version: String }
         struct Spot: Decodable { let recorded_at: String; let local_time: String? }
         struct Row: Decodable {
             let recorded_at: String
-            let extractor_version: String
+            let version: String
             let seq: Int
-            let event_type: String
             let start_sec: Double
             let end_sec: Double
-            let intensity: String?
-            let evidence: String?
+            let strength: Int?
+            let said_text: String?
+            let text: String?
         }
         let client = SupabaseClientManager.shared.client
+        let value = String(parameter.id.dropFirst(2))
         do {
-            async let runsTask: [Run] = client.from("spot_event_runs")
-                .select("recorded_at, extractor_version")
+            async let runsTask: [Run] = client.from("spot_segment_runs")
+                .select("recorded_at, version")
                 .eq("subject_id", value: subjectId).eq("local_date", value: localDate)
                 .execute().value
             async let spotsTask: [Spot] = client.from("spot_results")
                 .select("recorded_at, local_time")
                 .eq("subject_id", value: subjectId).eq("local_date", value: localDate)
                 .execute().value
-            async let rowsTask: [Row] = client.from("spot_events")
-                .select("recorded_at, extractor_version, seq, event_type, start_sec, end_sec, intensity, evidence")
+            let base = client.from("spot_segments")
+                .select("recorded_at, version, seq, start_sec, end_sec, strength, said_text, text")
                 .eq("subject_id", value: subjectId).eq("local_date", value: localDate)
-                .in("event_type", values: selectedMetric.eventTypes)
-                .neq("confidence", value: "low")
-                .execute().value
+            let filtered = parameter.mood != nil
+                ? base.eq("mood", value: value)
+                : base.or("vocal.cs.{\(value)},body.cs.{\(value)}")
+            async let rowsTask: [Row] = filtered.order("recorded_at").order("seq").execute().value
             let (runs, spots, rows) = try await (runsTask, spotsTask, rowsTask)
             var newest: [String: String] = [:]
-            for run in runs where (newest[run.recorded_at] ?? "") < run.extractor_version {
-                newest[run.recorded_at] = run.extractor_version
+            for run in runs where (newest[run.recorded_at] ?? "") < run.version {
+                newest[run.recorded_at] = run.version
             }
             let starts = Dictionary(spots.compactMap { spot in spot.local_time.flatMap(Self.localStart).map { (spot.recorded_at, $0) } },
                                     uniquingKeysWith: { first, _ in first })
-            let events = rows
-                .filter { newest[$0.recorded_at] == $0.extractor_version }
+            balloonEvents = rows
+                .filter { newest[$0.recorded_at] == $0.version }
                 .map { row -> (Date?, BalloonEvent) in
                     let at = starts[row.recorded_at].map { $0.addingTimeInterval(row.start_sec) }
+                    let words = [row.said_text, row.text].compactMap { $0 }.first { !$0.isEmpty }
                     return (at, BalloonEvent(id: "\(row.recorded_at)-\(row.seq)",
                                              recordedAt: row.recorded_at, start: row.start_sec, end: row.end_sec,
                                              clock: at.map { Self.clockFormatter.string(from: $0) } ?? "--:--",
-                                             type: row.event_type, intensity: row.intensity, evidence: row.evidence))
+                                             strength: parameter.mood != nil ? row.strength : nil, evidence: words))
                 }
                 .sorted { ($0.0 ?? .distantPast) < ($1.0 ?? .distantPast) }
                 .map(\.1)
-            balloonEvents = events
         } catch {
-            print("❌ [DailyReport] Failed to fetch the day's events: \(error)")
+            print("❌ [DailyReport] Failed to fetch the day's segments: \(error)")
             balloonEvents = []
         }
         balloonEventsKey = key
