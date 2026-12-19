@@ -57,6 +57,14 @@ struct SpotReading: Decodable {
         var id: String { suggestion }
     }
 
+    struct MissingPart: Decodable {
+        let startSec: Double
+        let endSec: Double
+    }
+    let missing: [MissingPart]?
+    let coverage: String?
+    let audioOnly: Bool?
+    let withoutSegments: Bool?
     let pins: [Pin]
     let topics: [Topic]
 
@@ -473,12 +481,30 @@ struct SpotReadingCard: View {
 
 struct SpotReadingSummaryCard: View {
     let reading: SpotReading
+    let subjectId: String
+    let recordedAt: String
+    @State private var selectedEpisode: SpotReading.Episode?
+    @State private var showsEpisodes = false
     @State private var showsPeople = false
     @State private var showsSuggestions = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             DetailCardHeader(icon: "list.bullet", title: "この録音のまとめ")
+            if reading.withoutSegments == true {
+                Label("文字起こしをもとにまとめました。音声の分析結果は含まれていません。", systemImage: "info.circle")
+                    .font(.footnote)
+            } else if let parts = reading.missing, !parts.isEmpty {
+                let ranges = parts.map { "\(SpotReadingCard.clock($0.startSec))〜\(SpotReadingCard.clock($0.endSec))" }
+                Label("音声を分析できなかった区間　" + ranges.joined(separator: "、"), systemImage: "info.circle")
+                    .font(.footnote)
+            } else if reading.audioOnly == true {
+                Label("文字起こしが得られず、音声だけで分析しました。", systemImage: "info.circle")
+                    .font(.footnote)
+            } else if reading.coverage != nil {
+                Label("録音または文字起こしに欠けた区間があります。", systemImage: "info.circle")
+                    .font(.footnote)
+            }
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(reading.summary, id: \.self) { sentence in
                     HStack(alignment: .top, spacing: 8) {
@@ -487,6 +513,30 @@ struct SpotReadingSummaryCard: View {
                             .font(.system(size: 14))
                             .foregroundColor(Color(white: 0.88))
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
+            if !reading.episodes.isEmpty {
+                DetailCardHeader(icon: "clock", title: "場面ごとの流れ", expanded: $showsEpisodes)
+                if showsEpisodes {
+                    ForEach(reading.episodes.indices, id: \.self) { index in
+                        let episode = reading.episodes[index]
+                        Button { selectedEpisode = episode } label: {
+                            HStack(spacing: 10) {
+                                Text(SpotReadingCard.clock(episode.fromSec))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                Text(episode.title)
+                                    .multilineTextAlignment(.leading)
+                                Spacer()
+                                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                            }
+                            .font(.subheadline)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -530,6 +580,9 @@ struct SpotReadingSummaryCard: View {
             }
         }
         .detailCard()
+        .sheet(item: $selectedEpisode) { episode in
+            SpotReadingEpisodeView(episode: episode, subjectId: subjectId, recordedAt: recordedAt)
+        }
     }
 }
 

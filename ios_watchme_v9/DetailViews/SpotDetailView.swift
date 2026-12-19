@@ -71,7 +71,7 @@ struct SpotDetailView: View {
                             SpotReadingCard(subjectId: spotData.subjectId, recordedAt: recordedAt, reading: reading,
                                             metricsRaw: spotData.metricsRaw)
                         }
-                        SpotReadingSummaryCard(reading: reading)
+                        SpotReadingSummaryCard(reading: reading, subjectId: spotData.subjectId, recordedAt: recordedAt)
                     } else if let summary = spotData.summary {
                         // A recording from before the reading (2026-11-27): the old note's summary is all there is
                         contentCard(title: "Summary", content: summary, icon: "text.alignleft")
