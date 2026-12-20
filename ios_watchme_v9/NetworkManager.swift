@@ -691,6 +691,11 @@ class NetworkManager: ObservableObject {
                                      path: "/subjects/\(subjectId.lowercased())/members/\(userId.lowercased())")
     }
 
+    func fetchRecordingQuota() async throws -> RecordingQuota {
+        let data = try await accountRequest(method: "GET", path: "/account/quota")
+        return try JSONDecoder().decode(RecordingQuota.self, from: data)
+    }
+
     /// The signed-in user's research consent (GET /account/research-consent).
     func fetchResearchConsent() async throws -> ResearchConsentState {
         let data = try await accountRequest(method: "GET", path: "/account/research-consent")

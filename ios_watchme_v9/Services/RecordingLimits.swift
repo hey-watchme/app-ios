@@ -45,7 +45,7 @@ enum RecordingLimits {
     }
 }
 
-/// This account's recording time (my_recording_quota() on the server). A plan that renews counts a month
+/// This account's recording time (GET /account/quota). A plan that renews counts a month
 /// from the day the account was made; the free plan's time is given once, when the account is made
 /// (renews false, no period end; 2026-12-14). Admins have no limit.
 struct RecordingQuota: Decodable, Equatable {
@@ -104,6 +104,7 @@ struct RecordingQuota: Decodable, Equatable {
     /// One line for the recording screen.
     var summary: String {
         guard let remaining = remainingSeconds, let limit = limitSeconds else { return "" }
+        if limit == 0 { return "登録時の無料録音枠はありません" }
         if !renews {
             return "無料の録音 残り\(Self.duration(remaining)) / \(Self.duration(limit))"
         }
@@ -111,6 +112,9 @@ struct RecordingQuota: Decodable, Equatable {
     }
 
     var usedUpMessage: String {
+        if limitSeconds == 0 {
+            return "ご登録時は無料録音枠の付与を休止していました。サンプルとこれまでの記録は引き続きご覧いただけます。"
+        }
         if !renews {
             return "無料の録音時間（\(Self.duration(limitSeconds ?? 0))）を使い切りました。これまでの記録は、いつでもご覧いただけます"
         }
@@ -119,8 +123,7 @@ struct RecordingQuota: Decodable, Equatable {
 
     static func fetch() async -> RecordingQuota? {
         do {
-            let quota: RecordingQuota? = try await supabase.rpc("my_recording_quota").execute().value
-            return quota
+            return try await NetworkManager().fetchRecordingQuota()
         } catch {
             print("⚠️ RecordingQuota: could not read: \(error)")
             return nil

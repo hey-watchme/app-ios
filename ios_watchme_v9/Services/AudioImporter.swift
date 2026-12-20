@@ -95,6 +95,7 @@ enum AudioImporter {
         originalDates: FileDates?,
         subjectId: String,
         timezone: TimeZone,
+        remainingSeconds: Double? = nil,
         progress: @escaping @MainActor (Double) -> Void
     ) async throws -> ImportResult {
         let asset = AVURLAsset(url: url)
@@ -105,6 +106,9 @@ enum AudioImporter {
         // The same limit as a recording session: the server transcribes one session in one call
         guard duration <= AudioRecorderService.maxSessionSeconds + 1 else { throw AudioImportError.tooLong(seconds: duration) }
 
+        if let remainingSeconds, duration > remainingSeconds {
+            throw AudioImportError.readFailed("録音の残り時間を超えています。残り時間以内のファイルを選んでください。")
+        }
         try ensureFreeSpace(forSeconds: duration)
         let (startedAt, source) = await recordingStart(of: asset, dates: originalDates ?? FileDates.of(url), duration: duration)
 

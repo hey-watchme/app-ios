@@ -151,15 +151,16 @@ final class RecordingStore: ObservableObject {
             return
         }
 
-        // The month's recording time: refuse when it is used up, stop when it runs out.
-        // When it cannot be read, the server still refuses a recording past the limit.
-        let quota = await RecordingQuota.fetch()
-        if let quota { state.quota = quota }
-        if let quota, quota.isUsedUp {
+        guard let quota = await RecordingQuota.fetch() else {
+            presentError("録音の残り時間を確認できませんでした。通信状況をご確認の上、もう一度お試しください。")
+            return
+        }
+        state.quota = quota
+        if quota.isUsedUp {
             presentError(quota.usedUpMessage)
             return
         }
-        let remaining = quota?.remainingSeconds
+        let remaining = quota.remainingSeconds
         state.stoppedByQuota = false
 
         do {
@@ -214,13 +215,15 @@ final class RecordingStore: ObservableObject {
         guard !subjectManager.isSampleSelected else {
             throw AudioImportError.readFailed("サンプルには取り込めません。ご自分の分析対象を選んでください")
         }
-        if let quota = await RecordingQuota.fetch() {
-            state.quota = quota
-            if quota.isUsedUp { throw AudioImportError.readFailed(quota.usedUpMessage) }
+        guard let quota = await RecordingQuota.fetch() else {
+            throw AudioImportError.readFailed("録音の残り時間を確認できませんでした。もう一度お試しください。")
         }
+        state.quota = quota
+        if quota.isUsedUp { throw AudioImportError.readFailed(quota.usedUpMessage) }
         var shown = -1
         let result = try await AudioImporter.importFile(
-            at: url, originalDates: originalDates, subjectId: subjectId, timezone: subjectManager.selectedTimezone
+            at: url, originalDates: originalDates, subjectId: subjectId, timezone: subjectManager.selectedTimezone,
+            remainingSeconds: quota.remainingSeconds
         ) { progress in
             let percent = Int(progress * 100)
             guard percent != shown else { return }
