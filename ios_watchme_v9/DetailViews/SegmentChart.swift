@@ -9,8 +9,8 @@
 
 import Foundation
 
-/// The time axis. A bar is a minute; up to ten minutes the chart has ten places, beyond that as many as the
-/// recording has minutes. Over 35 minutes a bar is two minutes.
+/// The time axis. A bar is a minute, and the chart is as wide as the recording has minutes, but never fewer than
+/// five places: most recordings are under a minute, and must still look like a chart. Over 35 minutes a bar is two.
 struct SegmentAxis: Equatable {
     let recorded: Double
     let step: Double
@@ -24,7 +24,7 @@ struct SegmentAxis: Equatable {
         // Files run a little over the time they stand for (10:00.2): half a second does not open a new bar
         let filled = Int(((self.recorded - 0.5) / step).rounded(.up))
         recordedBins = self.recorded > 0 ? max(filled, 1) : 0
-        bins = max(recordedBins, Int(10 * 60 / step))
+        bins = max(recordedBins, Int(5 * 60 / step))
     }
 
     var span: Double { Double(bins) * step }
@@ -32,6 +32,18 @@ struct SegmentAxis: Equatable {
     /// The place of a moment. What starts in the half second past the end belongs to the last one.
     func bin(of sec: Double) -> Int {
         min(max(Int(sec / step), 0), max(recordedBins, 1) - 1)
+    }
+
+    /// Where a moment is drawn, in seconds of the axis. Of a recording under a minute the voice would be a sliver
+    /// at the edge of its bar: it is spread over that first place, which stands for all of it.
+    func drawn(_ sec: Double) -> Double {
+        recorded > 0 && recorded < step ? min(max(sec, 0), recorded) * step / recorded : sec
+    }
+
+    /// The bar in its place: no thicker than `limit`, with the same room on both sides.
+    static func bar(place: CGFloat, limit: CGFloat = 36) -> (inset: CGFloat, width: CGFloat) {
+        let width = min(max(2, place - 2), limit)
+        return ((place - width) / 2, width)
     }
 
     /// The place at a share (0–1) of the width, nil outside.

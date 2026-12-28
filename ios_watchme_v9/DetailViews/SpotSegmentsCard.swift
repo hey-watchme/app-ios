@@ -261,7 +261,7 @@ struct SpotSegmentsCard: View {
         max(store.run?.audio_seconds ?? 0, store.segments.map(\.end_sec).max() ?? 0)
     }
 
-    /// At least ten places, so a short recording is a narrow bar at the left instead of one across the card
+    /// At least five places, so a short recording is a narrow bar at the left instead of one across the card
     private var axis: SegmentAxis { SegmentAxis(recorded: recorded) }
     private var step: Double { axis.step }
     private var binCount: Int { axis.bins }
@@ -330,9 +330,11 @@ struct SpotSegmentsCard: View {
 
     /// The bars, the voice behind them, the stamps and the scenes. A tap on a bar picks it where it is interactive.
     private func chart(interactive: Bool) -> some View {
-        GeometryReader { geometry in
+        // Read here, not only inside the drawing: otherwise the chart is not drawn again when the wave arrives
+        let wave = wave
+        return GeometryReader { geometry in
             let width = geometry.size.width
-            Canvas { context, _ in draw(&context, width: width) }
+            Canvas { context, _ in draw(&context, width: width, wave: wave) }
                 .contentShape(Rectangle())
                 .gesture(SpatialTapGesture().onEnded { tap in
                     guard interactive else { return }
@@ -495,8 +497,9 @@ struct SpotSegmentsCard: View {
         Self.inset + CGFloat(sec / (Double(binCount) * step)) * (width - Self.inset * 2)
     }
 
-    private func draw(_ context: inout GraphicsContext, width: CGFloat) {
+    private func draw(_ context: inout GraphicsContext, width: CGFloat, wave: [(time: Double, value: CGFloat)]) {
         let binWidth = (width - Self.inset * 2) / CGFloat(binCount)
+        let (barInset, barWidth) = SegmentAxis.bar(place: binWidth)
         // Sum per bin and mood
         var sums = Array(repeating: [String: Double](), count: binCount)
         // Between other people (not counted for the observed person): [up, down] per bin, drawn grey past the colours
@@ -527,7 +530,7 @@ struct SpotSegmentsCard: View {
 
         // The voice behind the bars, as on the timeline card: wide where people spoke loudly, flat in silence
         if wave.count > 1 {
-            let tops = wave.map { CGPoint(x: x($0.time, width), y: Self.middle - Self.reach * 0.8 * $0.value) }
+            let tops = wave.map { CGPoint(x: x(axis.drawn($0.time), width), y: Self.middle - Self.reach * 0.8 * $0.value) }
             let bottoms = tops.reversed().map { CGPoint(x: $0.x, y: 2 * Self.middle - $0.y) }
             var shape = Path()
             shape.move(to: tops[0])
@@ -540,14 +543,15 @@ struct SpotSegmentsCard: View {
         // Voice without words (songs, vocal play, shrieks), which the wave above does not hold: a violet haze
         for window in store.run?.track ?? [] {
             guard window.sounds.contains(where: { $0.sound != "speech" }) else { continue }
-            let left = x(window.start_sec, width)
-            context.fill(Path(CGRect(x: left, y: Self.middle - Self.reach * 0.45, width: max(1.5, x(10, width) - Self.inset),
+            let left = x(axis.drawn(window.start_sec), width)
+            let right = x(axis.drawn(window.start_sec + 10), width)
+            context.fill(Path(CGRect(x: left, y: Self.middle - Self.reach * 0.45, width: max(1.5, right - left),
                                      height: Self.reach * 0.9)),
                          with: .color(SegmentWords.color("playful").opacity(0.16)))
         }
 
         // Minute marks
-        let every: Double = axis.span > 20 * 60 ? 300 : 120
+        let every: Double = axis.span > 20 * 60 ? 300 : axis.span > 5 * 60 ? 120 : 60
         var mark = 0.0
         while mark <= axis.span {
             let px = x(mark, width)
@@ -564,8 +568,7 @@ struct SpotSegmentsCard: View {
         // Bars. A picked bar stays as it is and the others fade. Each coloured block is kept, for the stamps.
         var blocks = Array(repeating: [String: CGRect](), count: binCount)
         for (i, bin) in sums.enumerated() {
-            let left = Self.inset + CGFloat(i) * binWidth + 1
-            let barWidth = max(2, binWidth - 2)
+            let left = Self.inset + CGFloat(i) * binWidth + barInset
             let dimmed = pickedBin != nil && pickedBin != i
             var y = Self.middle
             for mood in SegmentWords.up {
@@ -599,8 +602,8 @@ struct SpotSegmentsCard: View {
         // An ordinary voice: a mark on the line, not a bar, so that it adds nothing to either side.
         // One whose tone could not be judged is an outline.
         for (bin, mark) in SegmentPicks.marks(shown, axis: axis) {
-            let rect = CGRect(x: Self.inset + CGFloat(bin) * binWidth + 1, y: Self.middle - 6,
-                              width: max(3, binWidth - 2), height: 12)
+            let rect = CGRect(x: Self.inset + CGFloat(bin) * binWidth + barInset, y: Self.middle - 6,
+                              width: max(3, barWidth), height: 12)
             let shape = Path(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: min(4, rect.width / 2))
             let strength = pickedBin != nil && pickedBin != bin ? 0.25 : 0.85
             switch mark {
@@ -649,8 +652,8 @@ struct SpotSegmentsCard: View {
         // Scenes along the bottom, told apart by shade; named where there is room ("other" stays unnamed)
         let sceneTop = Self.middle + Self.reach + 8
         for (index, scene) in (store.run?.scenes ?? []).enumerated() {
-            let left = x(scene.start_sec, width)
-            let sceneWidth = max(2, x(scene.end_sec, width) - left - 1)
+            let left = x(axis.drawn(scene.start_sec), width)
+            let sceneWidth = max(2, x(axis.drawn(scene.end_sec), width) - left - 1)
             let named = scene.scene != "other"
             context.fill(Path(roundedRect: CGRect(x: left, y: sceneTop, width: sceneWidth, height: 16), cornerRadius: 3),
                          with: .color(.white.opacity(named ? (index % 2 == 0 ? 0.16 : 0.10) : 0.05)))

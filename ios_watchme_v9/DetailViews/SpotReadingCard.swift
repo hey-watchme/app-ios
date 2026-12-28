@@ -175,8 +175,12 @@ struct SpotReadingCard: View {
         let values = voice.compactMap { measure.value($0) }.filter { $0 > 0 }.sorted()
         guard !voice.isEmpty, duration > 0 else { return [] }
         let reference = values.isEmpty ? 1 : max(values[Int(Double(values.count - 1) * 0.9)], 0.001)
-        let count = max(min(Int(duration / 2), 120), 2)
+        // Two seconds a point; under 48 seconds finer, so that a few words have a shape too
+        let count = max(min(Int(duration / 2), 120), min(Int(duration * 2), 24), 2)
         let width = duration / Double(count)
+        // The height is how far a voice is from that speaker's own usual one, so a single sentence has none: in a
+        // short recording, where someone spoke is shown thicker. It says that there was a voice, not how loud.
+        let spoken = duration <= VoiceNote.shortSeconds + 0.5 ? 0.35 : 0.08
         var strongest = [Double](repeating: 0, count: count)
         for point in voice {
             let share = min(max((measure.value(point) ?? 0) / reference, 0), 1)
@@ -184,7 +188,7 @@ struct SpotReadingCard: View {
             let last = min(max(Int(point.end / width), first), count - 1)
             for index in first...last {
                 // Speech that is not above the usual still shows a little, so talk is visible
-                strongest[index] = max(strongest[index], 0.08 + 0.92 * share)
+                strongest[index] = max(strongest[index], spoken + (1 - spoken) * share)
             }
         }
         let smoothed = strongest.indices.map { index -> Double in

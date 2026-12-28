@@ -23,12 +23,13 @@ struct ShortRecordingTests {
         HeardPerson(key: "man_a", name: "大人の男性A", relation: nil, listed: false, voice: voice, segments: 1)
     }
 
-    @Test func tenPlacesUpToTenMinutesThenOneForEachMinute() {
+    @Test func fivePlacesUpToFiveMinutesThenOneForEachMinute() {
         // seconds recorded: (places on the chart, places that hold any of the recording)
         let cases: [(Double, Int, Int)] = [
-            (5, 10, 1), (10, 10, 1), (30, 10, 1), (59, 10, 1), (60, 10, 1), (61, 10, 2), (599, 10, 10), (600, 10, 10),
+            (5, 5, 1), (10, 5, 1), (30, 5, 1), (59, 5, 1), (60, 5, 1), (61, 5, 2), (180, 5, 3), (300, 5, 5),
+            (300.4, 5, 5), (301, 6, 6), (599, 10, 10), (600, 10, 10),
             (600.4, 10, 10), (601, 11, 11), (900, 15, 15), (1020, 17, 17), (1021, 18, 18), (1800, 30, 30),
-            (2100, 35, 35), (2101, 18, 18), (0, 10, 0),
+            (2100, 35, 35), (2101, 18, 18), (0, 5, 0),
         ]
         for (seconds, bins, recorded) in cases {
             let axis = SegmentAxis(recorded: seconds)
@@ -41,13 +42,37 @@ struct ShortRecordingTests {
     @Test func labelsAndTaps() {
         let short = SegmentAxis(recorded: 5)
         #expect(short.label(0) == "0:00 – 0:59")
-        #expect(short.bin(at: 0) == 0 && short.bin(at: 0.099) == 0 && short.bin(at: 0.1) == 1 && short.bin(at: 0.999) == 9)
+        #expect(short.bin(at: 0) == 0 && short.bin(at: 0.199) == 0 && short.bin(at: 0.2) == 1 && short.bin(at: 0.999) == 4)
         #expect(short.bin(at: -0.01) == nil && short.bin(at: 1) == nil)
         let minute = SegmentAxis(recorded: 61)
         #expect(minute.bin(of: 59.9) == 0 && minute.bin(of: 60) == 1 && minute.label(1) == "1:00 – 1:59")
         // A word begun in the last instant belongs to the last place, not to one that was not recorded
         #expect(SegmentAxis(recorded: 60.3).bin(of: 60.1) == 0)
         #expect(SegmentAxis(recorded: 1021).label(17) == "17:00 – 17:59")
+    }
+
+    @Test func underAMinuteTheVoiceFillsItsPlaceAndLongerOnesKeepTheirTime() {
+        let short = SegmentAxis(recorded: 5)
+        #expect(short.drawn(0) == 0 && short.drawn(2.5) == 30 && short.drawn(5) == 60 && short.drawn(9) == 60)
+        for seconds in [60.0, 61, 180, 1800, 2400] { #expect(SegmentAxis(recorded: seconds).drawn(42) == 42) }
+        #expect(SegmentAxis(recorded: 0).drawn(3) == 3)
+    }
+
+    @Test func oneSentenceShowsBehindTheBarsAndSilenceDoesNot() {
+        let raw = #"{"voice":{"utterances":[{"start":1,"end":3,"level":1,"speaker":"S1","tension":11}],"typical":{"S1":{"tension":11}}}}"#
+        let voice = VoicePoint.parse(metricsRaw: raw)
+        let short = SpotReadingCard.wave(voice, duration: 5)
+        #expect(short.count == 10 && abs((short.map(\.value).max() ?? 0) - 0.35) < 0.001)
+        #expect(short.last?.value == 0)
+        #expect((SpotReadingCard.wave(voice, duration: 600).map(\.value).max() ?? 0) < 0.09)
+        #expect(SpotReadingCard.wave([], duration: 5).isEmpty)
+    }
+
+    @Test func aBarIsNeverWideAndSitsInTheMiddleOfItsPlace() {
+        for place in [70.0, 35, 12, 6] as [CGFloat] {
+            let bar = SegmentAxis.bar(place: place)
+            #expect(bar.width <= 36 && bar.width >= 2 && abs(bar.inset * 2 + bar.width - place) < 0.001)
+        }
     }
 
     @Test func anOrdinaryVoiceIsMarkedAndListed() throws {
