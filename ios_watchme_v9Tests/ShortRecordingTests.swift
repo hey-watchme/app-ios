@@ -68,6 +68,25 @@ struct ShortRecordingTests {
         #expect(SpotReadingCard.wave([], duration: 5).isEmpty)
     }
 
+    @Test func theMeasuredLoudnessIsDrawnAsItWas() throws {
+        func values(_ db: String) throws -> [CGFloat] {
+            let raw = #"{"voice":{"available":false},"loudness":{"available":true,"step":0.1,"db":[\#(db)]}}"#
+            return try #require(SpotReadingCard.loudness(metricsRaw: raw)).map(\.value)
+        }
+        let word = try values("-60,-20,-35,-20,-60")
+        #expect(word[0] == 0 && word[1] == 1 && word[2] > 0.3 && word[2] < 0.5 && word[3] == 1)
+        // A quiet room is not blown up to the height of a voice; silence is flat
+        #expect(try values("-55,-54,-55").allSatisfy { $0 < 0.4 })
+        #expect(try values("-90,-90,-90").allSatisfy { $0 == 0 })
+        let raw = #"{"loudness":{"available":true,"step":0.4,"db":[-20,-30]}}"#
+        let times = try #require(SpotReadingCard.loudness(metricsRaw: raw)).map(\.time)
+        #expect(abs(times[0] - 0.2) < 0.001 && abs(times[1] - 0.6) < 0.001)
+        // Recordings from before, or a measure that failed: the older drawing is used
+        for raw in [nil, "{}", #"{"loudness":{"available":false,"reason":"no audio"}}"#] {
+            #expect(SpotReadingCard.loudness(metricsRaw: raw) == nil)
+        }
+    }
+
     @Test func aBarIsNeverWideAndSitsInTheMiddleOfItsPlace() {
         for place in [70.0, 35, 12, 6] as [CGFloat] {
             let bar = SegmentAxis.bar(place: place)

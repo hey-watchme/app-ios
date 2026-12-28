@@ -198,6 +198,23 @@ struct SpotReadingCard: View {
         return smoothed.enumerated().map { index, value in ((Double(index) + 0.5) * width, CGFloat(value)) }
     }
 
+    /// How loud the recording was along its time, as measured (profile_result.metrics.loudness, new
+    /// recordings only): every sound, not only voices. Nil for a recording without it. Full height is this recording's
+    /// own loud end, but never quieter than -35 dB, so that an empty room does not look like someone talking.
+    static func loudness(metricsRaw: String?) -> [(time: Double, value: CGFloat)]? {
+        struct Metrics: Decodable {
+            struct Loudness: Decodable { let step: Double?; let db: [Double]? }
+            let loudness: Loudness?
+        }
+        guard let data = metricsRaw?.data(using: .utf8),
+              let measured = (try? JSONDecoder().decode(Metrics.self, from: data))?.loudness,
+              let step = measured.step, step > 0, let db = measured.db, db.count > 1 else { return nil }
+        let top = max(db.sorted()[Int(Double(db.count - 1) * 0.95)], -35)
+        return db.enumerated().map { index, value in
+            ((Double(index) + 0.5) * step, CGFloat(pow(min(max((value - top + 30) / 30, 0), 1), 1.3)))
+        }
+    }
+
     /// A smooth curve through the points (Catmull-Rom, as the stamp chart's interpolation).
     static func smoothLine(_ path: inout Path, through points: [CGPoint]) {
         guard points.count > 1 else { return }

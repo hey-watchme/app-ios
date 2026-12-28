@@ -287,7 +287,8 @@ struct SpotSegmentsCard: View {
         }
         .task(id: recordedAt) {
             await store.load(subjectId: subjectId, recordedAt: recordedAt)
-            wave = SpotReadingCard.wave(VoicePoint.parse(metricsRaw: metricsRaw), duration: max(recorded, 1))
+            wave = SpotReadingCard.loudness(metricsRaw: metricsRaw)
+                ?? SpotReadingCard.wave(VoicePoint.parse(metricsRaw: metricsRaw), duration: max(recorded, 1))
         }
     }
 
@@ -802,6 +803,7 @@ struct SpotSegmentsCard: View {
         この録音の中でどんなやりとりがあったかを、時間の流れに沿って表示しています。
         色はやりとりの種類（褒める・促す・叱責 など）を表します。
         白い印は、ふつうの声で話していたところです。枠だけの印は、声の調子を判定できなかったところです。
+        後ろの薄い波は、録音の音の大きさです（以前の録音では、声の張り）。
         グラフを押すと、その時間の発言を見られます。
         """
 }
