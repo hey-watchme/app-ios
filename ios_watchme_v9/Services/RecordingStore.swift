@@ -27,6 +27,19 @@ struct RecordingState {
     // Sending: everything on the device the server has not confirmed (not the chunk being written)
     var pending: [ChunkRecord] = []
 
+    /// The recording the toast at the top says is being sent
+    var announcedSending: String?
+    /// What the home's "送信中" card is for: recordings nothing else on the screen speaks of, or that did not go through
+    /// at once. One recording being sent is told in one place (2026-12-29 owner).
+    func unsentForCard(imports: Set<String> = []) -> Int {
+        guard !isRecording else { return 0 }
+        return pending.filter { record in
+            guard record.state != .blocked else { return false }
+            let told = record.sessionId.map { $0 == announcedSending || imports.contains($0) } ?? false
+            return !told || record.lastError != nil
+        }.count
+    }
+
     // The account's recording time (nil until read, or when it could not be read)
     var quota: RecordingQuota?
     var startingQuota: RecordingQuota?
@@ -104,6 +117,7 @@ final class RecordingStore: ObservableObject {
             .store(in: &cancellables)
 
         uploader.onChunkUploaded = { [weak self] record in self?.handleChunkUploaded(record) }
+        uploader.onSendingStarted = { [weak self] record in self?.handleSendingStarted(record) }
         uploader.onChunkFailed = { [weak self] record in self?.handleChunkFailed(record) }
 
         // The stop button of the lock screen Live Activity
@@ -470,6 +484,30 @@ final class RecordingStore: ObservableObject {
         }
     }
 
+    var unsentForCard: Int { state.unsentForCard(imports: Set(importSessions.keys)) }
+
+    private var sendingToast: Task<Void, Never>?
+
+    /// One toast from here to the end: under way, then sent (or not). When it takes long (no connection), the toast
+    /// leaves the top of the screen and the home's card says it instead.
+    private func handleSendingStarted(_ record: ChunkRecord) {
+        state.announcedSending = record.sessionId
+        ToastManager.shared.showWorking(title: "録音を送信中")
+        sendingToast?.cancel()
+        sendingToast = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(20))
+            guard !Task.isCancelled, let self, self.state.announcedSending == record.sessionId else { return }
+            self.endSendingToast()
+            if ToastManager.shared.currentToast?.type == .working { ToastManager.shared.dismiss() }
+        }
+    }
+
+    private func endSendingToast() {
+        sendingToast?.cancel()
+        sendingToast = nil
+        state.announcedSending = nil
+    }
+
     private func handleChunkUploaded(_ record: ChunkRecord) {
         if let sessionId = record.sessionId, importSessions[sessionId] != nil {
             announceImportDeliveredIfDone(sessionId)
@@ -484,12 +522,14 @@ final class RecordingStore: ObservableObject {
         guard record.sessionId == lastSessionId, !state.isRecording,
               !uploader.pending.contains(where: { $0.sessionId == record.sessionId }) else { return }
         refreshQuotaAfterDelivery()
+        endSendingToast()
         // One recording, one result: the 5-minute pieces are not the person's concern.
-        ToastManager.shared.showSuccess(title: "録音を送り終えました", subtitle: "分析結果をお待ちください")
+        ToastManager.shared.showSuccess(title: "録音を送信しました", subtitle: "分析結果をお待ちください")
     }
 
     private func handleChunkFailed(_ record: ChunkRecord) {
         let reason = record.lastError ?? "原因不明"
+        endSendingToast()
         if record.state == .blocked {
             ToastManager.shared.showError(title: "送信できません", subtitle: recordingErrorMessage(reason, guidance: "録音は端末に残っています"))
         } else {

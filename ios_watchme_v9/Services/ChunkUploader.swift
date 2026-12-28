@@ -38,6 +38,8 @@ final class ChunkUploader: NSObject, ObservableObject {
 
     /// Called after a chunk was confirmed by the server and its file deleted.
     var onChunkUploaded: ((ChunkRecord) -> Void)?
+    /// Called when the last chunk of a recording the person stopped is closed and about to be sent.
+    var onSendingStarted: ((ChunkRecord) -> Void)?
     /// Called when a chunk fails for the first time or becomes blocked (for a toast).
     var onChunkFailed: ((ChunkRecord) -> Void)?
     /// Handed over by the AppDelegate when iOS relaunches the app for finished background transfers.
@@ -157,8 +159,8 @@ final class ChunkUploader: NSObject, ObservableObject {
             }
         }
         await refresh()
-        if record != nil {
-            if announce { ToastManager.shared.showInfo(title: "録音を送っています", subtitle: "届き次第お知らせします") }
+        if let record {
+            if announce { onSendingStarted?(record) }
             kick()
         }
     }

@@ -18,6 +18,7 @@ struct ToastMessage: Equatable {
         case info       // 情報（青）
         case uploading(progress: Double)  // 送信中（プログレスバー付き）- 互換性のため残す
         case progress(phase: String, progress: Double)  // フェーズ付きプログレス（推奨）
+        case working    // under way, with no share of it known; stays until it is replaced or dismissed
     }
 
     let id: UUID
@@ -125,6 +126,11 @@ class ToastManager: ObservableObject {
         show(ToastMessage(type: .info, title: title, subtitle: subtitle))
     }
 
+    /// Something under way. Show the outcome with another toast: it takes this one's place.
+    func showWorking(title: String, subtitle: String? = nil) {
+        show(ToastMessage(type: .working, title: title, subtitle: subtitle, autoDismiss: false))
+    }
+
     /// 便利メソッド：アップロード中トースト（互換性のため残す）
     func showUploading(title: String, subtitle: String? = nil, progress: Double) {
         show(ToastMessage(
@@ -169,9 +175,13 @@ struct ToastOverlay: View {
         VStack(spacing: 8) {
             HStack(spacing: 12) {
                 // アイコン
-                Image(systemName: iconName(for: toast.type))
-                    .font(.title3)
-                    .foregroundColor(iconColor(for: toast.type))
+                if toast.type == .working {
+                    ProgressView().tint(.accentTeal)
+                } else {
+                    Image(systemName: iconName(for: toast.type))
+                        .font(.title3)
+                        .foregroundColor(iconColor(for: toast.type))
+                }
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(toast.title)
@@ -229,7 +239,7 @@ struct ToastOverlay: View {
             return "exclamationmark.triangle.fill"
         case .info:
             return "info.circle.fill"
-        case .uploading:
+        case .uploading, .working:
             return "arrow.up.circle.fill"
         case .progress:
             return "arrow.up.circle.fill"
@@ -245,7 +255,7 @@ struct ToastOverlay: View {
             return .accentCoral
         case .info:
             return .accentTeal
-        case .uploading:
+        case .uploading, .working:
             return .accentTeal
         case .progress:
             return .accentTeal
@@ -258,7 +268,7 @@ struct ToastOverlay: View {
             return .accentTeal
         case .error:
             return .accentCoral
-        case .info, .uploading, .progress:
+        case .info, .uploading, .progress, .working:
             return .accentTeal
         }
     }
