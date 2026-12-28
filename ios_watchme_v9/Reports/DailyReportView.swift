@@ -138,7 +138,7 @@ struct DailyReportView: View {
             }
         }
         .sheet(item: $webReport) { url in
-            SafariSheet(url: url).ignoresSafeArea()
+            WebReportSheet(url: url)
         }
         .sheet(isPresented: $showSaved) {
             if let subjectId = subjectManager.selectedSubjectID {
@@ -396,7 +396,7 @@ struct DailyReportView: View {
                 Spacer()
                 InfoButton(text: "白い A4 のページで、印刷したり、医師にタブレットで見せたりするためのレポートです。\n1 枚目に日ごとの出来事、2 枚目から種類ごとに実際の言葉が並びます。\n開いた画面の共有ボタンから、印刷や PDF の保存ができます。")
             }
-            Text("月次レポートをWebで開き、共有ボタンから印刷・PDF保存できます。医師や先生、専門家への相談にお役立てください。")
+            Text("月を押すと、レポートのサイトにログインした状態で開きます。右上のボタンから印刷・PDF保存できます。医師や先生、専門家への相談にお役立てください。")
                 .font(.subheadline).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if monthsFailed {
@@ -410,7 +410,7 @@ struct DailyReportView: View {
             ForEach(months ?? [], id: \.self) { month in
                 Button {
                     if let url = WebReport.monthly(subjectId: subjectId, month: month) {
-                        Task { webReport = await WebReport.withLogin(url) }
+                        webReport = url
                     }
                 } label: {
                     HStack {

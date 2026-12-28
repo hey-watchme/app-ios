@@ -160,7 +160,7 @@ struct SpotDetailView: View {
                 if let recordedAt = spotData.recordedAt, let url = WebReport.recording(subjectId: subjectId, recordedAt: recordedAt) {
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Button {
-                            Task { webReport = await WebReport.withLogin(url) }
+                            webReport = url
                         } label: {
                             Image(systemName: "printer")
                         }
@@ -175,7 +175,7 @@ struct SpotDetailView: View {
                 }
             }
             .sheet(item: $webReport) { url in
-                SafariSheet(url: url).ignoresSafeArea()
+                WebReportSheet(url: url)
             }
         }
         // This screen opens as a sheet, over the app's own toast layer: show toasts here too,
