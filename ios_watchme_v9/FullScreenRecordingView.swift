@@ -31,7 +31,7 @@ struct FullScreenRecordingView: View {
     var body: some View {
         ZStack {
             // 録音専用のエメラルド背景（マイクを取られて録音が止まっている間は暗くする）
-            (store.state.isInterrupted ? Color(white: 0.22) : Color(red: 0.067, green: 0.435, blue: 0.337))
+            (store.state.isInterrupted ? Color(white: 0.22) : Color.recordingGreen)
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.3), value: store.state.isInterrupted)
 
@@ -93,7 +93,7 @@ struct FullScreenRecordingView: View {
         }
         .sheet(isPresented: $showPending) {
             ScrollView { PendingRecordingsPanel().padding(20) }
-                .background(Color(red: 0.067, green: 0.435, blue: 0.337).ignoresSafeArea())
+                .background(Color.recordingGreen.ignoresSafeArea())
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .environmentObject(store)
@@ -217,7 +217,9 @@ struct RecordingScreenLayout: View {
             if let deadline = state.sessionDeadline {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     Text(RecordingQuota.countdown(deadline.timeIntervalSince(context.date)))
-                        .font(.subheadline).monospacedDigit().opacity(0.85)
+                        .font(.subheadline.weight(.semibold)).monospacedDigit()
+                        .padding(.horizontal, 14).padding(.vertical, 5)
+                        .background(Color.black.opacity(0.28), in: Capsule())
                 }
             }
         }
@@ -232,6 +234,8 @@ struct RecordingScreenLayout: View {
                         Image(systemName: "chevron.right").font(.caption.bold())
                     }
                     .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 14).padding(.vertical, 6)
+                    .background(Color.black.opacity(0.28), in: Capsule())
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
@@ -251,7 +255,7 @@ struct RecordingScreenLayout: View {
                 .font(.system(size: 16, weight: .semibold))
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
-                .background(Capsule().fill(Color.black.opacity(0.16))
+                .background(Capsule().fill(Color.black.opacity(0.28))
                     .overlay(Capsule().stroke(Color.white.opacity(0.3), lineWidth: 1)))
         }
         .buttonStyle(.plain)
@@ -264,7 +268,7 @@ struct RecordingQuotaNote: View {
 
     var body: some View {
         VStack(spacing: 2) {
-            Text("保有クレジット").font(.footnote).opacity(0.85)
+            Text("保有クレジット").font(.footnote)
             // While recording, what there was at the start: the server counts a recording once it has arrived
             if !state.isRecording && state.quotaIsLoading && state.quota == nil {
                 Text("確認しています…")
@@ -285,7 +289,7 @@ struct RecordingQuotaNote: View {
         .font(.footnote)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 10)
-        .background(.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 18))
+        .background(.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 18))
         .foregroundStyle(.white)
         .multilineTextAlignment(.center)
     }
@@ -455,7 +459,7 @@ struct ErrorMessageView: View {
         .padding()
         .background(
             RoundedRectangle(cornerRadius: 12)
-                .fill(Color.black.opacity(0.24))
+                .fill(Color.black.opacity(0.4))
         )
         .padding(.horizontal, 24)
     }

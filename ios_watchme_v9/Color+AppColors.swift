@@ -19,6 +19,8 @@ extension Color {
     static let accentTeal = Color(red: 0.153, green: 0.914, blue: 0.710)      // #27E9B5
     static let accentTealMuted = Color(red: 0.122, green: 0.749, blue: 0.600) // #1FBF99
     static let accentAmber = accentTealMuted
+    /// The recording screen: the app's emerald, a little darker so that white reads on it (small text sits on a dark pad)
+    static let recordingGreen = Color(red: 0.102, green: 0.706, blue: 0.557) // #1AB48E
     static let accentCoral = Color(red: 1.0, green: 0.42, blue: 0.42)         // #FF6B6B
     static let accentEmerald = accentTeal
 
