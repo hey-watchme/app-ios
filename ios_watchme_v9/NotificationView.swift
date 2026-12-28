@@ -12,15 +12,18 @@ struct NotificationView: View {
     @EnvironmentObject var userAccountManager: UserAccountManager
     @EnvironmentObject var dataManager: SupabaseDataManager
     
-    @State private var notifications: [Notification] = []
-    @State private var isLoading = true
-    @State private var errorMessage: String?
+    @ObservedObject var inbox: NoticeInbox
+    let member: String
+    private var notifications: [Notification] { inbox.rows }
     @State private var tab: Tab
     @State private var selectedSpot: DashboardTimeBlock?
+    @State private var openedCard: Notification?
 
     enum Tab { case announcements, processing }
 
-    init(initialTab: Tab = .announcements) {
+    init(inbox: NoticeInbox, member: String, initialTab: Tab = .announcements) {
+        self.inbox = inbox
+        self.member = member
         _tab = State(initialValue: initialTab)
     }
     
@@ -39,79 +42,64 @@ struct NotificationView: View {
                     .padding(.horizontal, 20)
                     .padding(.vertical, 10)
 
+                    if tab == .announcements {
+                        if inbox.writeFailed {
+                            Text("既読にできなかったお知らせがあります。もう一度操作してください。")
+                                .font(.footnote).foregroundStyle(.white).padding()
+                        }
+                        if inbox.loadFailed {
+                            VStack {
+                                Text("お知らせを更新できませんでした")
+                                Button("再試行") { Task { await inbox.refresh() } }
+                                    .disabled(inbox.loading)
+                            }
+                            .padding()
+                        }
+                    }
                     if tab == .processing {
                         ProcessingLogTab(onTapRecording: { selectedSpot = $0 })
-                    } else if isLoading {
-                    // ローディング表示
-                    VStack(spacing: 16) {
-                        ProgressView()
-                            .scaleEffect(1.2)
-                            .tint(.accentTeal)
-                        Text("通知を読み込み中...")
-                            .font(.footnote)
-                            .foregroundColor(Color(white: 0.56))
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let error = errorMessage {
-                    // エラー表示
-                    VStack(spacing: 16) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 40))
-                            .foregroundColor(Color.safeColor("WarningColor"))
-                        Text("通知の取得に失敗しました")
-                            .font(.headline)
-                            .foregroundColor(.white)
-                        Text(error)
-                            .font(.caption)
-                            .foregroundColor(Color(white: 0.56))
-                            .multilineTextAlignment(.center)
-                        Button("再試行") {
-                            Task {
-                                await loadNotifications()
-                            }
+                    } else if notifications.isEmpty && inbox.loading {
+                        ProgressView("お知らせを読み込み中…")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if notifications.isEmpty && inbox.loadFailed {
+                        Spacer()
+                    } else if notifications.isEmpty {
+                        // 通知がない場合
+                        VStack(spacing: 16) {
+                            Image(systemName: "bell.slash")
+                                .font(.system(size: 60))
+                                .foregroundColor(Color.safeColor("BorderLight"))
+                            Text("通知はありません")
+                                .font(.headline)
+                                .foregroundColor(Color(white: 0.56))
+                            Text("新しい通知が届くとここに表示されます")
+                                .font(.caption)
+                                .foregroundColor(Color(white: 0.56))
                         }
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 10)
-                        .background(Color.safeColor("PrimaryActionColor"))
-                        .foregroundColor(.white)
-                        .cornerRadius(8)
-                    }
-                    .padding()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if notifications.isEmpty {
-                    // 通知がない場合
-                    VStack(spacing: 16) {
-                        Image(systemName: "bell.slash")
-                            .font(.system(size: 60))
-                            .foregroundColor(Color.safeColor("BorderLight"))
-                        Text("通知はありません")
-                            .font(.headline)
-                            .foregroundColor(Color(white: 0.56))
-                        Text("新しい通知が届くとここに表示されます")
-                            .font(.caption)
-                            .foregroundColor(Color(white: 0.56))
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    // 通知リスト
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(notifications) { notification in
-                                NotificationRow(
-                                    notification: notification,
-                                    onTap: {
-                                        Task {
-                                            await markAsRead(notification)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        // 通知リスト
+                        ScrollView {
+                            LazyVStack(spacing: 0) {
+                                ForEach(notifications) { notification in
+                                    NotificationRow(
+                                        notification: notification,
+                                        onTap: {
+                                            if notification.card != nil {
+                                                openedCard = notification
+                                            } else {
+                                                await inbox.markRead(notification.id, for: member)
+                                            }
                                         }
-                                    }
-                                )
-                                Rectangle()
-                                    .fill(Color.white.opacity(0.08))
-                                    .frame(height: 1)
+                                    )
+                                    .disabled(inbox.saving && !notification.isRead)
+                                    Rectangle()
+                                        .fill(Color.white.opacity(0.08))
+                                        .frame(height: 1)
+                                }
                             }
                         }
                     }
-                }
                 }
             }
             .navigationTitle("通知")
@@ -128,13 +116,14 @@ struct NotificationView: View {
                     }
                 }
                 
-                if tab == .announcements && !notifications.isEmpty {
+                if tab == .announcements && inbox.unread > 0 {
                     ToolbarItem(placement: .navigationBarLeading) {
                         Button("すべて既読") {
                             Task {
-                                await markAllAsRead()
+                                await inbox.markRead(for: member)
                             }
                         }
+                        .disabled(inbox.saving)
                         .font(.footnote)
                         .foregroundColor(.accentTeal)
                     }
@@ -145,67 +134,18 @@ struct NotificationView: View {
             SpotDetailView(subjectId: spot.subjectId, spotData: spot)
                 .environmentObject(dataManager)
         }
+        .fullScreenCover(item: $openedCard) { notice in
+            if let card = notice.card {
+                NoticeCardPage(card: card, next: "閉じる") {
+                    openedCard = nil
+                    Task { await inbox.markRead(notice.id, for: member) }
+                }
+            }
+        }
         // The app is dark throughout; in the light scheme the segmented control drew its
         // unselected labels black on the dark background
         .preferredColorScheme(.dark)
-        .task {
-            await loadNotifications()
-        }
-    }
-    
-    // 通知を読み込む
-    private func loadNotifications() async {
-        isLoading = true
-        errorMessage = nil
-
-        guard let userId = userAccountManager.effectiveUserId else {
-            // ゲストモードの場合はエラーではなく空の通知リストとして扱う
-            notifications = []
-            isLoading = false
-            return
-        }
-
-        notifications = await dataManager.fetchNotifications(userId: userId)
-        isLoading = false
-    }
-    
-    // 通知を既読にする
-    private func markAsRead(_ notification: Notification) async {
-        guard let userId = userAccountManager.effectiveUserId else { return }
-        
-        // UIを即座に更新
-        if let index = notifications.firstIndex(where: { $0.id == notification.id }) {
-            notifications[index].isRead = true
-        }
-        
-        // バックエンドに既読を送信
-        let isGlobal = notification.type == NotificationType.global.rawValue
-        do {
-            try await dataManager.markNotificationAsRead(
-                notificationId: notification.id,
-                userId: userId,
-                isGlobal: isGlobal
-            )
-        } catch {
-            print("❌ Failed to mark notification as read: \(error)")
-        }
-    }
-    
-    // すべての通知を既読にする
-    private func markAllAsRead() async {
-        guard let userId = userAccountManager.effectiveUserId else { return }
-        
-        // UIを即座に更新
-        for index in notifications.indices {
-            notifications[index].isRead = true
-        }
-        
-        // バックエンドに既読を送信
-        do {
-            try await dataManager.markAllNotificationsAsRead(userId: userId)
-        } catch {
-            print("❌ Failed to mark all notifications as read: \(error)")
-        }
+        .onAppear { Task { await inbox.refresh() } }
     }
 }
 
@@ -303,11 +243,11 @@ struct NotificationRow: View {
                         // タイトルとタイプバッジ
                         Text(notification.title)
                             .font(.subheadline)
-                            .fontWeight(notification.isRead ? .regular : .semibold)
+                            .fontWeight(notification.isRead ? .regular : .bold)
                             .foregroundColor(notification.isRead ? Color(white: 0.56) : .white)
                         
                         // 通知タイプバッジ
-                        if notification.type == NotificationType.global.rawValue {
+                        if notification.isBroadcast {
                             Text("全体")
                                 .font(.caption2)
                                 .padding(.horizontal, 6)
@@ -334,8 +274,9 @@ struct NotificationRow: View {
                 // 未読インジケーター
                 if !notification.isRead {
                     Circle()
-                        .fill(Color.accentTeal)
-                        .frame(width: 8, height: 8)
+                        .fill(Color.red)
+                        .frame(width: 10, height: 10)
+                        .accessibilityHidden(true)
                 }
             }
             .padding(.horizontal)
@@ -344,8 +285,9 @@ struct NotificationRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PlainButtonStyle())
+        .accessibilityValue(notification.isRead ? "既読" : "未読")
     }
-    
+
     private var notificationColor: Color {
         switch notification.type {
         case NotificationType.global.rawValue:

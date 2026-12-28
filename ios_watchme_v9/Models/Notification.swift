@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import Supabase
 
 struct Notification: Codable, Identifiable {
     let id: UUID
@@ -17,6 +18,8 @@ struct Notification: Codable, Identifiable {
     let createdAt: Date
     let triggeredBy: String?
     let metadata: [String: Any]?
+    /// Set when the notice is shown as a full page (NoticeCards.swift)
+    let card: FullPageNotice?
     
     enum CodingKeys: String, CodingKey {
         case id
@@ -41,6 +44,8 @@ struct Notification: Codable, Identifiable {
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         triggeredBy = try container.decodeIfPresent(String.self, forKey: .triggeredBy)
         
+        card = (try? container.decodeIfPresent([String: AnyJSON].self, forKey: .metadata)).flatMap { FullPageNotice(metadata: $0) }
+
         // metadataはJSONBなので、特殊な処理が必要
         if let metadataData = try? container.decodeIfPresent(Data.self, forKey: .metadata),
            let json = try? JSONSerialization.jsonObject(with: metadataData) as? [String: Any] {

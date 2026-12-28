@@ -18,7 +18,14 @@ struct HeaderView: View {
 
     // 通知関連
     @State private var showNotificationSheet = false
-    @State private var unreadNotificationCount = 0
+    @StateObject private var inbox = NoticeInbox(
+        fetch: SupabaseDataManager.fetchNotifications,
+        write: SupabaseDataManager.markNotificationsAsRead
+    )
+    private var noticeMember: String? {
+        userAccountManager.authState.isAuthenticated ? userAccountManager.currentUser?.profile?.userId : nil
+    }
+    private var unreadNotificationCount: Int { inbox.member == noticeMember ? inbox.unread : 0 }
     private let glassBaseOpacity: Double = 0.56
     private let glassMaterialOpacity: Double = 0.35
     
@@ -71,33 +78,28 @@ struct HeaderView: View {
         .padding(.top, 8)
         .padding(.bottom, 6)
         .sheet(isPresented: $showNotificationSheet) {
-            // 通知画面
-            NotificationView()
-                .environmentObject(userAccountManager)
-                .environmentObject(subjectManager)
-                .environmentObject(dataManager)
-                .onDisappear {
-                    // 通知画面を閉じたら未読数を更新
-                    Task {
-                        await updateUnreadCount()
-                    }
-                }
+            if let member = noticeMember, member == inbox.member {
+                NotificationView(inbox: inbox, member: member)
+                    .environmentObject(userAccountManager)
+                    .environmentObject(subjectManager)
+                    .environmentObject(dataManager)
+                    .id(member)
+            }
         }
-        .task {
-            // 初回読み込み時に未読数を取得
-            await updateUnreadCount()
-        }
+        .task(id: noticeMember) { await inbox.start(noticeMember) }
+        .onChange(of: noticeMember) { _, _ in showNotificationSheet = false }
         .onReceive(NotificationCenter.default.publisher(for: .noticeArrived)) { _ in
-            Task { await updateUnreadCount() }
+            Task { await inbox.refresh() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .openNotices)) { _ in
-            guard userAccountManager.isAuthenticated else { return }
+            guard noticeMember != nil else { return }
+            if showNotificationSheet { Task { await inbox.refresh() } }
             showNotificationSheet = true
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             // アプリがフォアグラウンドに戻ったら未読数を更新
             Task {
-                await updateUnreadCount()
+                await inbox.refresh()
             }
         }
     }
@@ -254,25 +256,20 @@ struct HeaderView: View {
                     )
 
                 if unreadNotificationCount > 0 {
-                    ZStack {
-                        Circle()
-                            .fill(Color.accentTeal)
-                            .frame(width: 18, height: 18)
-                        Text("\(min(unreadNotificationCount, 99))")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(.white)
-                    }
-                    .offset(x: 7, y: -3)
+                    Text(unreadNotificationCount > 99 ? "99+" : String(unreadNotificationCount))
+                        .font(.system(size: 12, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4)
+                        .frame(minWidth: 20, minHeight: 20)
+                        .background(Color(red: 0.84, green: 0.08, blue: 0.14), in: Capsule())
+                        .overlay(Capsule().stroke(Color.darkBase, lineWidth: 1))
+                        .fixedSize()
+                        .offset(x: 7, y: -4)
                 }
             }
         }
         .buttonStyle(.plain)
-    }
-    
-    // 未読通知数を更新
-    private func updateUnreadCount() async {
-        // public.usersのuser_id優先、未取得時はauth user_idにフォールバック
-        guard let userId = userAccountManager.effectiveUserId else { return }
-        unreadNotificationCount = await dataManager.fetchUnreadNotificationCount(userId: userId)
+        .accessibilityLabel("お知らせ")
+        .accessibilityValue(inbox.loadFailed ? "未読件数を更新できませんでした" : "未読\(unreadNotificationCount)件")
     }
 }

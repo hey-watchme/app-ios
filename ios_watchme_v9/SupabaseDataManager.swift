@@ -915,238 +915,55 @@ class SupabaseDataManager: ObservableObject {
     }
 
     // MARK: - Notification Methods
-    
-    /// 通知を取得（イベント通知、パーソナル通知、グローバル通知を統合）
-    func fetchNotifications(userId: String) async -> [Notification] {
-        print("🔔 Fetching notifications for user: \(userId)")
-        
-        var allNotifications: [Notification] = []
-        
-        do {
-            // 📊 パフォーマンス最適化: 通知取得に件数制限を追加
-            // 1. イベント通知とパーソナル通知を取得（user_idが一致するもの）
-            let personalNotifications: [Notification] = try await supabase
-                .from("notifications")
-                .select()
-                .eq("user_id", value: userId)
-                .order("created_at", ascending: false)
-                .limit(50)  // 最大50件に制限
-                .execute()
-                .value
 
-            allNotifications.append(contentsOf: personalNotifications)
-            print("✅ Found \(personalNotifications.count) personal/event notifications")
+    static func fetchNotifications(userId: String) async throws -> [Notification] {
+        guard let member = UUID(uuidString: userId) else { throw URLError(.badURL) }
+        struct Read: Decodable { let notification_id: UUID }
+        var rows: [Notification] = []
+        var reads = Set<UUID>()
+        let size = 100
+        while true {
+            try Task.checkCancellation()
+            let page: [Notification] = try await supabase.from("notifications").select()
+                .or("user_id.eq.\(member.uuidString),and(user_id.is.null,type.eq.global)")
+                .order("created_at", ascending: false).order("id", ascending: false)
+                .range(from: rows.count, to: rows.count + size - 1)
+                .execute().value
+            rows += page
+            let ids = page.filter(\.isBroadcast).map { $0.id.uuidString }
+            if !ids.isEmpty {
+                let statuses: [Read] = try await supabase.from("notification_reads")
+                    .select("notification_id").eq("user_id", value: userId)
+                    .in("notification_id", values: ids).execute().value
+                reads.formUnion(statuses.map(\.notification_id))
+            }
+            if page.count < size { break }
+        }
+        return Notification.inbox(rows, member: member, reads: reads)
+    }
 
-            // 2. グローバル通知を取得（すべての通知を取得してからフィルタリング）
-            let allDbNotifications: [Notification] = try await supabase
-                .from("notifications")
-                .select()
-                .eq("type", value: "global")
-                .order("created_at", ascending: false)
-                .limit(50)  // 最大50件に制限
-                .execute()
-                .value
-            
-            // user_idがnilのものだけをフィルタリング
-            let globalNotifications = allDbNotifications.filter { $0.userId == nil }
-            
-            // 3. グローバル通知の既読状態を確認
-            if !globalNotifications.isEmpty {
-                // notification_readsテーブルから既読情報を取得
-                struct NotificationReadStatus: Codable {
-                    let notification_id: UUID
-                    let read_at: Date?
-                }
-                
-                // ユーザーの全既読レコードを取得
-                let readStatuses: [NotificationReadStatus] = try await supabase
-                    .from("notification_reads")
-                    .select("notification_id, read_at")
-                    .eq("user_id", value: userId)
+    /// Limit writes to the snapshot the member actually saw, even when new notices arrive.
+    static func markNotificationsAsRead(userId: String, targets: [Notification]) async throws {
+        struct Read: Encodable { let user_id: String; let notification_id: UUID }
+        struct Updated: Decodable { let id: UUID }
+        for start in stride(from: 0, to: targets.count, by: 100) {
+            let batch = targets[start...].prefix(100)
+            let personal = batch.filter { !$0.isBroadcast }.map(\.id)
+            if !personal.isEmpty {
+                let updated: [Updated] = try await supabase.from("notifications")
+                    .update(["is_read": true]).eq("user_id", value: userId)
+                    .in("id", values: personal.map(\.uuidString)).select("id").execute().value
+                guard Set(updated.map(\.id)) == Set(personal) else { throw URLError(.badServerResponse) }
+            }
+            let global = batch.filter(\.isBroadcast).map { Read(user_id: userId, notification_id: $0.id) }
+            if !global.isEmpty {
+                try await supabase.from("notification_reads")
+                    .upsert(global, onConflict: "user_id,notification_id", returning: .minimal, ignoreDuplicates: true)
                     .execute()
-                    .value
-                
-                // 既読状態をマージ
-                var updatedGlobalNotifications = globalNotifications
-                for (index, notification) in updatedGlobalNotifications.enumerated() {
-                    if readStatuses.contains(where: { $0.notification_id == notification.id }) {
-                        updatedGlobalNotifications[index].isRead = true
-                    }
-                }
-                
-                allNotifications.append(contentsOf: updatedGlobalNotifications)
-                print("✅ Found \(globalNotifications.count) global notifications")
             }
-            
-            // 作成日時でソート（新しい順）
-            allNotifications.sort { $0.createdAt > $1.createdAt }
-            
-            print("✅ Total notifications: \(allNotifications.count)")
-            return allNotifications
-            
-        } catch {
-            print("❌ Failed to fetch notifications: \(error)")
-            await MainActor.run { [weak self] in
-                self?.errorMessage = "通知の取得エラー: \(error.localizedDescription)"
-            }
-            return []
         }
     }
-    
-    /// 通知を既読にする
-    func markNotificationAsRead(notificationId: UUID, userId: String, isGlobal: Bool) async throws {
-        print("✅ Marking notification as read: \(notificationId)")
-        
-        if isGlobal {
-            // グローバル通知の場合は notification_reads テーブルに記録
-            struct NotificationReadInsert: Codable {
-                let user_id: String
-                let notification_id: UUID
-            }
-            
-            let readRecord = NotificationReadInsert(
-                user_id: userId,
-                notification_id: notificationId
-            )
-            
-            // 既存のレコードがある場合は無視（ON CONFLICT DO NOTHING相当）
-            do {
-                try await supabase
-                    .from("notification_reads")
-                    .upsert(readRecord, onConflict: "user_id,notification_id")
-                    .execute()
-                print("✅ Global notification marked as read")
-            } catch {
-                // 既に既読の場合はエラーを無視
-                print("⚠️ Notification might already be marked as read: \(error)")
-            }
-        } else {
-            // パーソナル/イベント通知の場合は notifications テーブルの is_read を更新
-            struct NotificationUpdate: Codable {
-                let is_read: Bool
-            }
-            
-            let update = NotificationUpdate(is_read: true)
-            
-            try await supabase
-                .from("notifications")
-                .update(update)
-                .eq("id", value: notificationId.uuidString)
-                .execute()
-            
-            print("✅ Personal/Event notification marked as read")
-        }
-    }
-    
-    /// すべての通知を既読にする
-    func markAllNotificationsAsRead(userId: String) async throws {
-        print("✅ Marking all notifications as read for user: \(userId)")
-        
-        // 1. パーソナル/イベント通知を既読にする
-        struct NotificationUpdate: Codable {
-            let is_read: Bool
-        }
-        
-        let update = NotificationUpdate(is_read: true)
-        
-        try await supabase
-            .from("notifications")
-            .update(update)
-            .eq("user_id", value: userId)
-            .eq("is_read", value: false)
-            .execute()
-        
-        // 2. グローバル通知の未読分を既読にする
-        // まず未読のグローバル通知を取得（すべて取得してからフィルタリング）
-        let allGlobalNotifications: [Notification] = try await supabase
-            .from("notifications")
-            .select()
-            .eq("type", value: "global")
-            .execute()
-            .value
-        
-        // user_idがnilのものだけをフィルタリング
-        let unreadGlobalNotifications = allGlobalNotifications.filter { $0.userId == nil }
-        
-        // notification_readsに一括挿入
-        if !unreadGlobalNotifications.isEmpty {
-            struct NotificationReadInsert: Codable {
-                let user_id: String
-                let notification_id: UUID
-            }
-            
-            let readRecords = unreadGlobalNotifications.map { notification in
-                NotificationReadInsert(user_id: userId, notification_id: notification.id)
-            }
-            
-            // 既存のレコードは無視して挿入
-            for record in readRecords {
-                do {
-                    try await supabase
-                        .from("notification_reads")
-                        .upsert(record, onConflict: "user_id,notification_id")
-                        .execute()
-                } catch {
-                    // 既に既読の場合は続行
-                    continue
-                }
-            }
-        }
-        
-        print("✅ All notifications marked as read")
-    }
-    
-    /// 未読通知数を取得
-    func fetchUnreadNotificationCount(userId: String) async -> Int {
-        do {
-            // パーソナル/イベント通知の未読数（user_id = userId AND is_read = false）
-            // type='personal'とtype='event'の両方を含める
-            let personalEventUnreadCount: Int = try await supabase
-                .from("notifications")
-                .select("id", head: false, count: .exact)
-                .eq("user_id", value: userId)
-                .eq("is_read", value: false)
-                .execute()
-                .count ?? 0
-            
-            print("🔔 Personal/Event unread count: \(personalEventUnreadCount)")
-            
-            // グローバル通知の総数を取得（user_id IS NULL AND type = 'global'）
-            let totalGlobalCount: Int = try await supabase
-                .from("notifications")
-                .select("id", head: false, count: .exact)
-                .is("user_id", value: nil)
-                .eq("type", value: "global")
-                .execute()
-                .count ?? 0
-            
-            print("🔔 Total global notifications: \(totalGlobalCount)")
-            
-            // このユーザーが既読したグローバル通知の数
-            let readGlobalCount: Int = try await supabase
-                .from("notification_reads")
-                .select("notification_id", head: false, count: .exact)
-                .eq("user_id", value: userId)
-                .execute()
-                .count ?? 0
-            
-            print("🔔 Read global count: \(readGlobalCount)")
-            
-            // グローバル通知の未読数 = 総グローバル通知数 - 既読数
-            let globalUnreadCount = max(0, totalGlobalCount - readGlobalCount)
-            print("🔔 Global unread count: \(globalUnreadCount)")
-            
-            let totalUnreadCount = personalEventUnreadCount + globalUnreadCount
-            print("🔔 Total unread count: \(totalUnreadCount)")
-            
-            return totalUnreadCount
-            
-        } catch {
-            print("❌ Failed to fetch unread count: \(error)")
-            return 0
-        }
-    }
-    
+
     // MARK: - Feedback / Report
 
     /// フィードバック・通報を送信

@@ -1,0 +1,318 @@
+//
+//  NoticeCards.swift
+//  ios_watchme_v9
+//
+//  Notices shown as a full page: the welcome (what the app is for, how to use it) and the recording time given
+//  (a voucher). The server writes them as rows of the notification screen (platform backend/common/notices.py,
+//  metadata "card"); the unread ones open by themselves, oldest first, and are read when closed, so each is
+//  shown once per account. They can be opened again from the notification screen.
+//
+
+import SwiftUI
+import Supabase
+
+enum FullPageNotice: Equatable {
+    case welcome
+    /// Recording time given: once (free) or every month (premium).
+    case grant(minutes: Int, monthly: Bool)
+
+    /// From a notice's metadata; nil for an ordinary notice and for a card this version does not know.
+    init?(metadata: [String: AnyJSON]) {
+        switch metadata["card"]?.stringValue {
+        case "welcome":
+            self = .welcome
+        case "grant":
+            guard let minutes = metadata["minutes"]?.intValue, minutes > 0 else { return nil }
+            self = .grant(minutes: minutes, monthly: metadata["monthly"]?.boolValue ?? false)
+        default:
+            return nil
+        }
+    }
+}
+
+/// The cards waiting to be shown to the signed-in member.
+@MainActor
+final class NoticeCardQueue: ObservableObject {
+    static let shared = NoticeCardQueue()
+
+    struct Item: Identifiable, Equatable {
+        let id: UUID
+        let card: FullPageNotice
+    }
+
+    @Published private(set) var items: [Item] = []
+    /// Read, and nothing left to show: other questions may come up now.
+    @Published private(set) var isSettled = false
+
+    typealias Fetch = (_ userId: String) async throws -> [Notification]
+    typealias MarkRead = (_ id: UUID, _ userId: String) async -> Void
+    private let fetch: Fetch
+    private let markRead: MarkRead
+    private var userId: String?
+
+    init(fetch: @escaping Fetch = NoticeCardQueue.unread, markRead: @escaping MarkRead = NoticeCardQueue.read) {
+        self.fetch = fetch
+        self.markRead = markRead
+    }
+
+    /// Cards that cannot be read are left for the next start; the app goes on without them.
+    func load(userId: String?) async {
+        self.userId = userId
+        items = []
+        isSettled = false
+        guard let userId else { return }
+        let notices = (try? await fetch(userId)) ?? []
+        guard !Task.isCancelled, self.userId == userId else { return }
+        items = notices.filter { !$0.isRead }
+            .sorted { $0.createdAt < $1.createdAt }
+            .compactMap { notice in notice.card.map { Item(id: notice.id, card: $0) } }
+        isSettled = items.isEmpty
+    }
+
+    func closeFirst() {
+        guard let userId, !items.isEmpty else { return }
+        let item = items.removeFirst()
+        isSettled = items.isEmpty
+        Task {
+            await markRead(item.id, userId)
+            if self.userId == userId {
+                NotificationCenter.default.post(name: .noticeArrived, object: nil)
+            }
+        }
+    }
+
+    private static func unread(userId: String) async throws -> [Notification] {
+        try await supabase.from("notifications").select()
+            .eq("user_id", value: userId).eq("is_read", value: false)
+            .in("metadata->>card", values: ["welcome", "grant"])
+            .execute().value
+    }
+
+    private static func read(id: UUID, userId: String) async {
+        do {
+            try await supabase.from("notifications").update(["is_read": true])
+                .eq("id", value: id).eq("user_id", value: userId).execute()
+        } catch {
+            print("⚠️ NoticeCards: could not mark as read: \(error)")
+        }
+    }
+}
+
+// MARK: - Pages
+
+/// One card, with its button at the bottom. `next` names the button.
+struct NoticeCardPage: View {
+    let card: FullPageNotice
+    var next = "はじめる"
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                switch card {
+                case .welcome: WelcomeCardContent()
+                case .grant(let minutes, let monthly): GrantCardContent(minutes: minutes, monthly: monthly)
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            Button(action: onClose) {
+                Text(next)
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .background(Capsule().fill(Look.greenDark))
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 12)
+            .padding(.bottom, 16)
+        }
+        .background(Color.white.ignoresSafeArea())
+        .environment(\.colorScheme, .light)
+        .accessibilityAddTraits(.isModal)
+    }
+}
+
+/// The onboarding's colours (AuthFlowView)
+private enum Look {
+    static let ink = Color(red: 0.1, green: 0.1, blue: 0.1)
+    static let green = Color(red: 0.0, green: 0.67, blue: 0.38)
+    static let greenDark = Color(red: 0.05, green: 0.45, blue: 0.24)
+}
+
+private struct WelcomeCardContent: View {
+    private let scenes = [
+        ("fork.knife", "家族が集まる夕食"),
+        ("book", "お子さんの宿題を見る時間"),
+        ("sun.max", "朝の支度"),
+    ]
+    private let steps = [
+        ("録音する", "iPhone をそばに置いて、録音ボタンを押します。"),
+        ("分析を待つ", "話し方ややりとりを AI が読み取ります。"),
+        ("レポートで振り返る", "続けるほど、特徴や変化が見えてきます。"),
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("WatchMe へ\nようこそ")
+                    .font(.system(size: 34, weight: .black))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("ご登録ありがとうございます。\nWatchMe は、毎日の会話を録音して、コミュニケーションの課題や変化を見えるかたちにするアプリです。")
+                    .font(.system(size: 15))
+                    .lineSpacing(5)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            section("こんな時間におすすめ") {
+                VStack(spacing: 0) {
+                    ForEach(scenes, id: \.1) { scene in
+                        HStack(spacing: 14) {
+                            Image(systemName: scene.0)
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundColor(Look.greenDark)
+                                .frame(width: 28)
+                                .accessibilityHidden(true)
+                            Text(scene.1).font(.system(size: 16, weight: .bold))
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, 12)
+                        if scene.1 != scenes.last?.1 { Divider() }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .background(RoundedRectangle(cornerRadius: 14).fill(Look.green.opacity(0.10)))
+                Text("毎日くり返す場面を続けて録音すると、普段の様子や、日々感じていることがレポートにまとまっていきます。")
+                    .font(.system(size: 14))
+                    .lineSpacing(4)
+                    .foregroundColor(Look.ink.opacity(0.75))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            section("使い方") {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(steps.indices, id: \.self) { index in
+                        HStack(alignment: .top, spacing: 14) {
+                            Text("\(index + 1)")
+                                .font(.system(size: 14, weight: .heavy))
+                                .foregroundColor(.white)
+                                .frame(width: 26, height: 26)
+                                .background(Circle().fill(Look.green))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(steps[index].0).font(.system(size: 16, weight: .bold))
+                                Text(steps[index].1)
+                                    .font(.system(size: 14))
+                                    .foregroundColor(Look.ink.opacity(0.75))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .foregroundColor(Look.ink)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 24)
+        .padding(.top, 32)
+        .padding(.bottom, 16)
+    }
+
+    private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title)
+                .font(.system(size: 18, weight: .heavy))
+                .accessibilityAddTraits(.isHeader)
+            content()
+        }
+    }
+}
+
+private struct GrantCardContent: View {
+    let minutes: Int
+    let monthly: Bool
+
+    private var amount: (String, String) {
+        minutes >= 120 && minutes % 60 == 0 ? ("\(minutes / 60)", "時間") : ("\(minutes)", "分")
+    }
+
+    private var note: String {
+        monthly
+            ? "プレミアムの録音時間です。\n毎月、同じ時間をお使いいただけます。"
+            : "登録時に一度だけの付与で、毎月の追加はありません。\n残り時間は録音画面とマイページで確認できます。"
+    }
+
+    var body: some View {
+        VStack(spacing: 28) {
+            voucher
+            VStack(spacing: 10) {
+                Text("1回の録音は最大\(min(RecordingLimits.maxMinutes, minutes))分です")
+                    .font(.system(size: 16, weight: .bold))
+                Text(note)
+                    .font(.system(size: 13))
+                    .lineSpacing(4)
+                    .foregroundColor(Look.ink.opacity(0.75))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .multilineTextAlignment(.center)
+        }
+        .foregroundColor(Look.ink)
+        .padding(.horizontal, 24)
+        .padding(.top, 48)
+        .padding(.bottom, 16)
+    }
+
+    private var voucher: some View {
+        VStack(spacing: 0) {
+            Color.clear
+                .aspectRatio(Ticket.photoRatio, contentMode: .fit)
+                .overlay(alignment: .top) {
+                    Image("onboarding-photo-laughing").resizable().scaledToFill()
+                }
+                .background(Look.green)
+                .clipped()
+                .accessibilityHidden(true)
+            VStack(spacing: 6) {
+                Text(monthly ? "プレミアム 録音／分析の利用可能時間" : "録音／分析の利用可能時間")
+                    .font(.system(size: 15, weight: .bold))
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(amount.0).font(.system(size: 76, weight: .black).monospacedDigit())
+                    Text(amount.1).font(.system(size: 28, weight: .black))
+                }
+                Text("が付与されました！")
+                    .font(.system(size: 19, weight: .heavy))
+            }
+            .foregroundColor(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 26)
+            .padding(.bottom, 26)
+            .background(Look.greenDark)
+            .overlay(alignment: .top) {
+                Line().stroke(.white.opacity(0.7), style: StrokeStyle(lineWidth: 2, dash: [6, 6]))
+                    .frame(height: 2)
+                    .padding(.horizontal, 22)
+            }
+        }
+        .clipShape(Ticket())
+        .shadow(color: .black.opacity(0.18), radius: 14, y: 8)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// A rounded ticket with a notch on each side, where the photo meets the stub.
+    private struct Ticket: Shape {
+        static let photoRatio: CGFloat = 1.7
+        func path(in rect: CGRect) -> Path {
+            let y = rect.minY + rect.width / Self.photoRatio, r: CGFloat = 13
+            var notches = Path()
+            for x in [rect.minX, rect.maxX] {
+                notches.addEllipse(in: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r))
+            }
+            return Path(roundedRect: rect, cornerRadius: 20).subtracting(notches)
+        }
+    }
+
+    private struct Line: Shape {
+        func path(in rect: CGRect) -> Path {
+            Path { $0.move(to: CGPoint(x: rect.minX, y: rect.midY)); $0.addLine(to: CGPoint(x: rect.maxX, y: rect.midY)) }
+        }
+    }
+}
