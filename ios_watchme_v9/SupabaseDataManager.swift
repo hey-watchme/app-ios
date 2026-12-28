@@ -11,6 +11,7 @@ import SwiftUI
 // MARK: - Dashboard Data Structure
 // 統合ダッシュボードデータ構造体
 struct DashboardData {
+    let summaryFailed: Bool
     let subject: Subject?
     let dashboardSummary: DashboardSummary?  // メインデータソース（気分データ含む）
 }
@@ -275,7 +276,15 @@ class SupabaseDataManager: ObservableObject {
         errorMessage = nil
 
         // 🎯 Phase 1: daily_resultsテーブルに直接アクセス
-        let dashboardSummary = await fetchDailyResults(subjectId: subjectId, localDate: localDate, timezone: timezone)
+        let dashboardSummary: DashboardSummary?
+        let summaryFailed: Bool
+        do {
+            dashboardSummary = try await readDailyResults(subjectId: subjectId, localDate: localDate, timezone: timezone)
+            summaryFailed = false
+        } catch {
+            dashboardSummary = nil
+            summaryFailed = true
+        }
 
         // 🚀 最適化: SubjectManagerからSubject情報を取得（RPC呼び出し削減）
         var subject: Subject? = nil
@@ -308,6 +317,7 @@ class SupabaseDataManager: ObservableObject {
 
         // Phase 1: 気分のみ対応、行動・感情はnil
         return DashboardData(
+            summaryFailed: summaryFailed,
             subject: subject,
             dashboardSummary: dashboardSummary
         )
@@ -331,6 +341,10 @@ class SupabaseDataManager: ObservableObject {
     }
 
     func fetchDailyResults(subjectId: String, localDate: String, timezone: TimeZone? = nil) async -> DashboardSummary? {
+        try? await readDailyResults(subjectId: subjectId, localDate: localDate, timezone: timezone)
+    }
+
+    func readDailyResults(subjectId: String, localDate: String, timezone: TimeZone? = nil) async throws -> DashboardSummary? {
         let targetTimezone = timezone ?? TimeZone.current
         let dateString = localDate
 
@@ -386,7 +400,7 @@ class SupabaseDataManager: ObservableObject {
                 }
             }
 
-            return nil
+            throw error
         }
     }
 
@@ -572,6 +586,10 @@ class SupabaseDataManager: ObservableObject {
     }
 
     func fetchDashboardTimeBlocks(subjectId: String, localDate: String, timezone: TimeZone? = nil) async -> [DashboardTimeBlock] {
+        (try? await readDashboardTimeBlocks(subjectId: subjectId, localDate: localDate, timezone: timezone)) ?? []
+    }
+
+    func readDashboardTimeBlocks(subjectId: String, localDate: String, timezone: TimeZone? = nil) async throws -> [DashboardTimeBlock] {
         #if DEBUG
         print("📊 Fetching spot results with features for device: \(subjectId)")
         #endif
@@ -838,7 +856,7 @@ class SupabaseDataManager: ObservableObject {
                 }
             }
 
-            return []
+            throw error
         }
     }
     

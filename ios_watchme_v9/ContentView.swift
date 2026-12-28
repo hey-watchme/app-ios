@@ -44,7 +44,11 @@ struct ContentView: View {
     // 追加ロード日数（スクロール時）
     private let additionalDaysToLoad = 7
 
-    init(showRecordingSheet: Binding<Bool>) {
+    @State private var history: RecordingHistory = .checking
+    let onRecord: () -> Void
+
+    init(showRecordingSheet: Binding<Bool>, onRecord: @escaping () -> Void = {}) {
+        self.onRecord = onRecord
         _showRecordingSheet = showRecordingSheet
         let today = LocalDate.today(timezone: TimeZone.current)
         let subjectId = UserDefaults.standard.string(forKey: "watchme_selected_device_id")
@@ -105,7 +109,9 @@ struct ContentView: View {
                             ForEach(dateRange, id: \.self) { localDate in
                                 SimpleDashboardView(
                                     localDate: localDate,
-                                    selectedLocalDate: $selectedLocalDate
+                                    selectedLocalDate: $selectedLocalDate,
+                                    history: history, onRecord: onRecord,
+                                    retryHistory: { Task { await showNewestRecordedDay() } }
                                 )
                                 .tag(localDate)
                             }
@@ -256,6 +262,7 @@ struct ContentView: View {
             autoSelectedDate = today
             if let subjectId = subjectManager.selectedSubjectID {
                 recordedHere = (subjectId, today)
+                history = .recorded
                 Self.rememberNewestDay(today, subjectId: subjectId)
             }
         }
@@ -279,6 +286,7 @@ struct ContentView: View {
 
         dateRange = dates.isEmpty ? [today] : dates
         let remembered = subjectManager.selectedSubjectID.flatMap(Self.rememberedNewestDay).map { min($0, today) }
+        history = .checking
         startDayKnown = remembered != nil
         let start = remembered ?? today
         ensureDateRangeIncludes(start)
@@ -351,7 +359,9 @@ struct ContentView: View {
         } catch {
             // Keep the day it opened on; show the pager rather than wait
             print("❌ [Home] could not read the newest day: \(error)")
-            await MainActor.run { startDayKnown = true }
+            guard subjectManager.selectedSubjectID == subjectId else { return }
+            history = .failed
+            startDayKnown = true
             return
         }
         let today = LocalDate.today(timezone: subjectManager.selectedTimezone)
@@ -359,6 +369,7 @@ struct ContentView: View {
         let newest = min(max(rows.first?.local_date ?? today, recordedHereDate ?? ""), today)
         await MainActor.run {
             guard subjectManager.selectedSubjectID == subjectId else { return }
+            history = rows.isEmpty && recordedHereDate == nil ? .empty : .recorded
             Self.rememberNewestDay(newest, subjectId: subjectId)
             defer { startDayKnown = true }
             guard selectedLocalDate == autoSelectedDate || autoSelectedDate == nil,

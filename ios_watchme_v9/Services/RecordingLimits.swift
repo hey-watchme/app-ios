@@ -111,6 +111,15 @@ struct RecordingQuota: Decodable, Equatable {
         return m == 0 ? "\(s)秒" : "\(m)分\(s)秒"
     }
 
+    func sessionSeconds(maximum: TimeInterval) -> TimeInterval {
+        max(0, min(remainingSeconds ?? maximum, maximum))
+    }
+
+    static func countdown(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(ceil(seconds)))
+        return "あと\(total / 60)分\(total % 60)秒"
+    }
+
     var isFree: Bool { plan == "free" }
 
     /// What the free time is, said before the first recording: the total given at sign-up, never more.
@@ -145,7 +154,7 @@ struct RecordingQuota: Decodable, Equatable {
         do {
             let quota = try await NetworkManager().fetchRecordingQuota()
             // Free time always has numbers; without them it must not read as "no limit"
-            guard !quota.isFree || (quota.limitSeconds != nil && quota.remainingSeconds != nil) else { return nil }
+            guard quota.plan == "admin" || (quota.limitSeconds != nil && quota.remainingSeconds != nil) else { return nil }
             return quota
         } catch {
             print("⚠️ RecordingQuota: could not read: \(error)")

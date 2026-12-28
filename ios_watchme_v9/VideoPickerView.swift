@@ -11,8 +11,8 @@ import PhotosUI
 import AVFoundation
 
 struct VideoPickerView: View {
+    let target: RecordingTarget
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject var subjectManager: SubjectManager
     @EnvironmentObject var userAccountManager: UserAccountManager
     @EnvironmentObject var recordingStore: RecordingStore
 
@@ -64,11 +64,11 @@ struct VideoPickerView: View {
         }
 
         // Subject check
-        guard subjectManager.selectedSubjectID != nil else {
+        guard recordingStore.recordingAccess == .allowed(target) else {
             await MainActor.run {
                 ToastManager.shared.showError(
-                    title: "分析対象が選ばれていません",
-                    subtitle: "分析対象を選ぶか、追加してください"
+                    title: "取り込めませんでした",
+                    subtitle: RecordingAccess.changed
                 )
             }
             return
@@ -78,7 +78,7 @@ struct VideoPickerView: View {
             // The copy from the photo library has new file dates; the shooting time embedded in
             // the video is what AudioImporter uses (no original dates to pass).
             defer { try? FileManager.default.removeItem(at: videoURL) }
-            try await recordingStore.importFile(at: videoURL, originalDates: nil)
+            try await recordingStore.importFile(for: target, at: videoURL, originalDates: nil)
         } catch {
             await MainActor.run {
                 ToastManager.shared.showError(title: "取り込めませんでした", subtitle: error.localizedDescription)

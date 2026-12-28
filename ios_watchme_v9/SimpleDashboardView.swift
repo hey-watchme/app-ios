@@ -31,9 +31,46 @@ struct SimpleDashboardView: View {
     @EnvironmentObject var userAccountManager: UserAccountManager
     @EnvironmentObject var recordingStore: RecordingStore
 
-    init(localDate: String, selectedLocalDate: Binding<String>) {
+    let history: RecordingHistory
+    let onRecord: () -> Void
+    let retryHistory: () -> Void
+    @State private var dayFailed = false
+
+    init(localDate: String, selectedLocalDate: Binding<String>, history: RecordingHistory = .recorded,
+         onRecord: @escaping () -> Void = {}, retryHistory: @escaping () -> Void = {}) {
+        self.history = history
+        self.onRecord = onRecord
+        self.retryHistory = retryHistory
         self.localDate = localDate
         self._selectedLocalDate = selectedLocalDate
+    }
+
+    @ViewBuilder private var dayContent: some View {
+        let today = isToday(localDate, timezone: currentTimezone)
+        let empty = dashboardSummary == nil && timeBlocks.isEmpty
+        if dayFailed || (empty && today && history == .failed) {
+            VStack(spacing: 12) {
+                Text("記録を読み込めませんでした")
+                Button("再読み込み") {
+                    if history == .failed { retryHistory() }
+                    Task { await loadAllData() }
+                }
+            }.detailCard()
+        } else if empty && today && history == .checking {
+            ProgressView()
+        } else if empty && history.showGuide(today: today, allowed: canRecordHere) {
+            FirstRecordingView(unnamed: (subjectManager.selectedSubject?.name ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, onRecord: onRecord)
+        } else {
+            DayContentView(subjectId: subjectManager.selectedSubjectID, localDate: localDate,
+                           summary: dashboardSummary, blocks: timeBlocks,
+                           onOpenSpot: { selectedSpotForDetail = $0 })
+        }
+    }
+
+    private var canRecordHere: Bool {
+        if case .allowed = recordingStore.recordingAccess { return true }
+        return false
     }
 
     private var currentTimezone: TimeZone {
@@ -210,9 +247,7 @@ struct SimpleDashboardView: View {
                             .frame(height: noticesReady ? nil : 0, alignment: .top)
 
                             // 2. The day itself: the same content the report opens (DayContentView)
-                            DayContentView(subjectId: subjectManager.selectedSubjectID, localDate: localDate,
-                                           summary: dashboardSummary, blocks: timeBlocks,
-                                           onOpenSpot: { selectedSpotForDetail = $0 })
+                            dayContent
                             .padding(.horizontal, 20)
                             .opacity(noticesReady ? 1 : 0)
                             .frame(height: noticesReady ? nil : 0, alignment: .top)
@@ -305,6 +340,7 @@ struct SimpleDashboardView: View {
             if let cached = dataCache[cacheKey] {
                 if shouldUseCachedData(cached, for: localDate, timezone: currentTimezone) {
                     await MainActor.run {
+                        self.dayFailed = false
                         self.dashboardSummary = cached.dashboardSummary
                         self.subject = cached.subject
                         self.timeBlocks = cached.timeBlocks  // グラフ用データ
@@ -374,7 +410,7 @@ struct SimpleDashboardView: View {
                     timestamp: Date()
                 )
 
-                guard shouldPersistCache(for: localDate, timezone: currentTimezone) else {
+                guard !dayFailed, shouldPersistCache(for: localDate, timezone: currentTimezone) else {
                     dataCache.removeValue(forKey: cacheKey)
                     cacheKeys.removeAll { $0 == cacheKey }
                     print("⚠️ [Cache SKIP] Empty current-day data was not cached for \(dateString)")
@@ -669,7 +705,7 @@ struct SimpleDashboardView: View {
             localDate: localDate,
             timezone: timezone
         )
-        async let timeBlocksTask = dataManager.fetchDashboardTimeBlocks(
+        async let timeBlocksTask = try? dataManager.readDashboardTimeBlocks(
             subjectId: subjectId,
             localDate: localDate,
             timezone: timezone
@@ -681,7 +717,9 @@ struct SimpleDashboardView: View {
         await MainActor.run {
             self.subject = result.subject
             self.dashboardSummary = result.dashboardSummary
-            self.timeBlocks = fetchedTimeBlocks  // グラフ用データ
+            guard !Task.isCancelled, subjectManager.selectedSubjectID == subjectId else { return }
+            self.dayFailed = fetchedTimeBlocks == nil || (result.summaryFailed && fetchedTimeBlocks?.isEmpty == true)
+            self.timeBlocks = fetchedTimeBlocks ?? []
 
             // Phase 2: データ取得後にフィルタリングを明示的に実行
             self.updateFilteredData()

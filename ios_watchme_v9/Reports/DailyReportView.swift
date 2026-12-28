@@ -14,6 +14,7 @@ import Charts
 import Supabase
 
 struct DailyReportView: View {
+    var isVisible = true
     @EnvironmentObject var subjectManager: SubjectManager
     @EnvironmentObject var dataManager: SupabaseDataManager
 
@@ -51,7 +52,10 @@ struct DailyReportView: View {
         let strength: Int?
         let evidence: String?
     }
-    @State private var isLoading = false
+    @State private var isLoading = true
+    @State private var months: [String]?
+    @State private var monthsFailed = false
+    @State private var monthRetry = 0
 
     /// The day pushed onto the app's navigation stack (ios_watchme_v9App mainTabView).
     private struct OpenDay: Identifiable, Hashable {
@@ -103,19 +107,16 @@ struct DailyReportView: View {
                     ProgressView()
                         .tint(Color.accentTeal)
                         .padding()
-                } else if dailySummaries.isEmpty && stripDays.isEmpty {
-                    Text("この期間のデータがありません")
-                        .font(.subheadline)
-                        .foregroundColor(Color(white: 0.56))
-                        .padding()
                 } else {
-                    // Graph section
                     graphSection
                         .padding(.horizontal, 20)
-
-                    // One panel per day
-                    dayPanels
-                        .padding(.horizontal, 20)
+                    if !dailySummaries.isEmpty || !stripDays.isEmpty {
+                        dayPanels.padding(.horizontal, 20)
+                    } else {
+                        Text("録音を分析すると、日ごとの会話の様子や出来事の回数を比較できます。")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                            .padding(.horizontal, 20)
+                    }
                 }
 
                 // The monthly reports to print or show a doctor (the web app, platform docs/web.md)
@@ -125,7 +126,7 @@ struct DailyReportView: View {
                 }
 
                 Spacer()
-                    .frame(height: 40)
+                    .frame(height: 110)
             }
         }
         .background(Color.darkBase)
@@ -146,18 +147,37 @@ struct DailyReportView: View {
                     .environmentObject(dataManager)
             }
         }
-        .task {
+        .task(id: isVisible ? selectedPeriod : nil) {
+            if isVisible { await loadData() }
+        }
+        .task(id: isVisible ? monthRetry : nil) {
+            if isVisible { await loadMonths() }
+        }
+        .refreshable {
             await loadData()
+            monthRetry += 1
         }
-        .onChange(of: selectedPeriod) { _, _ in
-            Task {
-                await loadData()
+    }
+
+    // Walk backwards by month, skipping gaps even when the selected period is empty.
+    private func loadMonths() async {
+        guard let subjectId = subjectManager.selectedSubjectID else { return }
+        monthsFailed = false
+        months = nil
+        struct Row: Decodable { let local_date: String }
+        do {
+            let found = try await RecordedMonths.latest { before in
+                let query = SupabaseClientManager.shared.client.from("spot_results")
+                    .select("local_date").eq("subject_id", value: subjectId)
+                    .not("local_date", operator: .is, value: "null")
+                if let before { _ = query.lt("local_date", value: before) }
+                let rows: [Row] = try await query.order("local_date", ascending: false).limit(1).execute().value
+                return rows.first?.local_date
             }
-        }
-        .onChange(of: subjectManager.selectedSubjectID) { _, _ in
-            Task {
-                await loadData()
-            }
+            guard !Task.isCancelled, subjectId == subjectManager.selectedSubjectID else { return }
+            months = found
+        } catch {
+            if !Task.isCancelled { monthsFailed = true }
         }
     }
 
@@ -204,6 +224,7 @@ struct DailyReportView: View {
         let fetched = await summariesTask
         let counts = await countsTask
         let strips = await stripsTask
+        guard !Task.isCancelled, subjectId == subjectManager.selectedSubjectID else { return }
         let results = fetched.filter { $0.date >= startString }
 
         #if DEBUG
@@ -363,7 +384,7 @@ struct DailyReportView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// This month and the two before it, each opening its monthly report on the web app.
+    /// The three most recent months with recordings, independent of the chart period.
     private func printableReports(subjectId: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -375,7 +396,18 @@ struct DailyReportView: View {
                 Spacer()
                 InfoButton(text: "白い A4 のページで、印刷したり、医師にタブレットで見せたりするためのレポートです。\n1 枚目に日ごとの出来事、2 枚目から種類ごとに実際の言葉が並びます。\n開いた画面の共有ボタンから、印刷や PDF の保存ができます。")
             }
-            ForEach(WebReport.recentMonths(3), id: \.self) { month in
+            Text("月次レポートをWebで開き、共有ボタンから印刷・PDF保存できます。医師や先生、専門家への相談にお役立てください。")
+                .font(.subheadline).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if monthsFailed {
+                Text("記録のある月を読み込めませんでした")
+                Button("再読み込み") { monthRetry += 1 }
+            } else if months == nil {
+                ProgressView()
+            } else if months?.isEmpty == true {
+                Text("録音すると、ここに記録のある月が並びます。").font(.subheadline)
+            }
+            ForEach(months ?? [], id: \.self) { month in
                 Button {
                     if let url = WebReport.monthly(subjectId: subjectId, month: month) {
                         Task { webReport = await WebReport.withLogin(url) }

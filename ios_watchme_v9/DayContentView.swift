@@ -30,11 +30,13 @@ struct DayContentView: View {
     var body: some View {
         VStack(spacing: 16) {
             // At a glance: the day's score and summary
-            ModernHeroGaugeView(dashboardSummary: summary, isAnalysing: blocks.contains { $0.stages.isInProgress })
+            if summary != nil || !blocks.isEmpty {
+                ModernHeroGaugeView(dashboardSummary: summary, isAnalysing: blocks.contains { $0.stages.isInProgress })
+            }
 
             // The picture: each recording, newest first
-            if blocks.isEmpty {
-                Text("この日の分析結果はまだありません。")
+            if blocks.isEmpty && summary == nil {
+                Text("この日の録音はありません。")
                     .font(.system(size: 13))
                     .foregroundColor(Color(white: 0.5))
                     .fixedSize(horizontal: false, vertical: true)
@@ -81,6 +83,7 @@ struct DayScreen: View {
     @State private var summary: DashboardSummary?
     @State private var blocks: [DashboardTimeBlock] = []
     @State private var isLoading = true
+    @State private var failed = false
     @State private var selectedSpot: DashboardTimeBlock?
 
     var body: some View {
@@ -89,6 +92,9 @@ struct DayScreen: View {
                 ProgressView()
                     .tint(.accentTeal)
                     .padding(.top, 60)
+            } else if failed {
+                Text("記録を読み込めませんでした")
+                Button("再読み込み") { Task { await load() } }
             } else {
                 DayContentView(subjectId: subjectId, localDate: localDate, summary: summary, blocks: blocks) {
                     selectedSpot = $0
@@ -126,10 +132,14 @@ struct DayScreen: View {
     private func load() async {
         isLoading = true
         let timezone = subjectManager.getTimezone(for: subjectId)
-        async let summaryTask = dataManager.fetchDailyResults(subjectId: subjectId, localDate: localDate, timezone: timezone)
-        async let blocksTask = dataManager.fetchDashboardTimeBlocks(subjectId: subjectId, localDate: localDate, timezone: timezone)
-        summary = await summaryTask
-        blocks = await blocksTask
+        async let summaryTask = dataManager.readDailyResults(subjectId: subjectId, localDate: localDate, timezone: timezone)
+        async let blocksTask = dataManager.readDashboardTimeBlocks(subjectId: subjectId, localDate: localDate, timezone: timezone)
+        do {
+            (summary, blocks) = try await (summaryTask, blocksTask)
+            failed = false
+        } catch {
+            failed = true
+        }
         isLoading = false
     }
 }

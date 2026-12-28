@@ -9,6 +9,7 @@
 import SwiftUI
 
 struct FullScreenRecordingView: View {
+    let target: RecordingTarget
     // MARK: - Properties
     @EnvironmentObject var store: RecordingStore
     @Environment(\.dismiss) private var dismiss
@@ -28,69 +29,34 @@ struct FullScreenRecordingView: View {
     // MARK: - Body
     var body: some View {
         ZStack {
-            // 紫背景（マイクを取られて録音が止まっている間は暗くする）
-            (store.state.isInterrupted ? Color(white: 0.22) : Color.accentPurple)
+            // 録音専用のエメラルド背景（マイクを取られて録音が止まっている間は暗くする）
+            (store.state.isInterrupted ? Color(white: 0.22) : Color(red: 0.067, green: 0.435, blue: 0.337))
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.3), value: store.state.isInterrupted)
 
-            VStack {
-                Spacer()
-
-                // エラー表示
-                if store.state.showError, let errorMessage = store.state.errorMessage {
-                    ErrorMessageView(message: errorMessage) {
-                        store.clearError()
-                    }
-                    .padding(.bottom, 40)
-                }
-
-                // 音声ビジュアライザー（常に音声に反応）
-                AudioBarVisualizerView(audioLevel: audioMonitor.audioLevel)
-                    .padding(.bottom, 40)
-
-                // 録音状態に応じた表示
-                if store.state.isRecording {
-                    // 録音時間表示
-                    Text(formatTime(store.state.recordingDuration))
-                        .font(.system(size: 48, weight: .light, design: .rounded))
-                        .foregroundColor(.white)
-                        .padding(.bottom, 20)
-
-                    if store.state.isInterrupted {
-                        Text("録音停止中")
-                            .font(.title3.weight(.semibold))
-                            .foregroundColor(.white)
-                        Text("ほかのアプリや電話がマイクを使っています。\n使い終わると自動で続きを録音します")
-                            .font(.footnote)
-                            .foregroundColor(.white.opacity(0.8))
-                            .multilineTextAlignment(.center)
-                            .padding(.top, 4)
-                    } else {
-                        Text("録音中...")
-                            .font(.title3)
-                            .foregroundColor(.white.opacity(0.8))
+            ScrollView {
+                VStack(spacing: 16) {
+                    if store.state.showError, let errorMessage = store.state.errorMessage {
+                        ErrorMessageView(message: errorMessage) { store.clearError() }
                     }
 
-                    Text(sessionProgressText)
-                        .font(.footnote)
-                        .foregroundColor(.white.opacity(0.7))
-                        .padding(.top, 6)
-                } else if store.isStarting {
-                    Text("録音を準備しています…")
-                        .font(.title3)
-                        .foregroundColor(.white)
-                }
-
-                if !userAccountManager.requireWritePermission() {
                     RecordingQuotaNote(state: store.state) { Task { await store.refreshQuota() } }
                         .padding(.horizontal, 24)
-                        .padding(.top, 8)
-                }
 
-                Spacer()
+                    AudioBarVisualizerView(audioLevel: audioMonitor.audioLevel)
+                    if store.state.isRecording {
+                        if store.state.isInterrupted {
+                            Text("録音停止中").font(.title3.bold())
+                            Text("ほかのアプリや電話がマイクを使っています。使い終わると自動で続きを録音します。")
+                                .font(.footnote).padding(.horizontal, 24)
+                        } else if let id = store.state.currentSessionId,
+                                  store.state.pending.contains(where: { $0.sessionId == id }) {
+                            Text("録音データを送信中").font(.footnote)
+                        }
+                    } else if store.isStarting {
+                        Text("録音を準備しています…").font(.headline)
+                    }
 
-                // 録音制御ボタンとビデオ選択ボタン
-                VStack(spacing: 20) {
                     // ビデオ選択ボタン（録音していない時のみ表示）
                     if !store.state.isRecording {
                         VStack(spacing: 12) {
@@ -109,7 +75,7 @@ struct FullScreenRecordingView: View {
                                         .padding(.vertical, 14)
                                         .background(
                                             Capsule()
-                                                .fill(Color.white.opacity(0.2))
+                                                .fill(Color.black.opacity(0.16))
                                                 .overlay(
                                                     Capsule()
                                                         .stroke(Color.white.opacity(0.3), lineWidth: 1)
@@ -127,7 +93,7 @@ struct FullScreenRecordingView: View {
                                         .padding(.vertical, 14)
                                         .background(
                                             Capsule()
-                                                .fill(Color.white.opacity(0.2))
+                                                .fill(Color.black.opacity(0.16))
                                                 .overlay(
                                                     Capsule()
                                                         .stroke(Color.white.opacity(0.3), lineWidth: 1)
@@ -138,7 +104,7 @@ struct FullScreenRecordingView: View {
 
                             Text("カメラロールの撮影動画から音声を抽出して分析できます。また、ファイルにある音声ファイルも分析できます。")
                                 .font(.footnote)
-                                .foregroundColor(.white.opacity(0.85))
+                                .foregroundColor(.white)
                                 .multilineTextAlignment(.center)
                                 .padding(.horizontal, 8)
                         }
@@ -147,14 +113,20 @@ struct FullScreenRecordingView: View {
                         .transition(.scale.combined(with: .opacity))
                     }
 
-                    // 録音制御ボタン
-                    RecordingButton(
-                        isRecording: store.state.isRecording,
-                        isStarting: store.isStarting,
-                        action: handleRecordingButtonTapped
-                    )
                 }
-                .padding(.bottom, 60)
+                .padding(.top, 58)
+                .padding(.bottom, 16)
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+            }
+            .defaultScrollAnchor(.center, for: .alignment)
+            .safeAreaInset(edge: .bottom) {
+                RecordingButton(
+                    isRecording: store.state.isRecording,
+                    isStarting: store.isStarting,
+                    action: handleRecordingButtonTapped
+                )
+                .padding(.bottom, 16)
             }
 
             // 閉じるボタン（右上）
@@ -172,7 +144,7 @@ struct FullScreenRecordingView: View {
         }
         .onAppear {
             // 音声モニタリング開始（録音中は録音側のレベルを表示する。下の onChange）
-            if !store.state.isRecording {
+            if !store.state.isRecording, store.recordingAccess == .allowed(target) {
                 audioMonitor.startMonitoring()
             }
 
@@ -193,7 +165,7 @@ struct FullScreenRecordingView: View {
                 audioMonitor.follow { [store] in MainActor.assumeIsolated { store.currentLevel() } }
             } else {
                 audioMonitor.stopFollowing()
-                audioMonitor.startMonitoring()
+                if store.recordingAccess == .allowed(target) { audioMonitor.startMonitoring() }
             }
         }
         .onChange(of: store.state.isRecording) { wasRecording, recording in
@@ -208,7 +180,7 @@ struct FullScreenRecordingView: View {
                 .environmentObject(userAccountManager)
         }
         .sheet(isPresented: $showVideoPicker) {
-            VideoPickerView(onVideoProcessingStarted: {
+            VideoPickerView(target: target, onVideoProcessingStarted: {
                 // ビデオ処理開始フラグを立てる
                 videoProcessingStarted = true
             })
@@ -217,7 +189,7 @@ struct FullScreenRecordingView: View {
                 .environmentObject(store)
         }
         .sheet(isPresented: $showAudioFilePicker) {
-            AudioFilePickerView(onAudioProcessingStarted: {
+            AudioFilePickerView(target: target, onAudioProcessingStarted: {
                 audioFileProcessingStarted = true
             })
             .environmentObject(subjectManager)
@@ -253,58 +225,63 @@ struct FullScreenRecordingView: View {
                 return
             }
 
-            store.startRecording()
+            store.startRecording(for: target)
         }
     }
 
-    /// While recording, only "sending" now and then: the 5-minute pieces are the machine's business.
-    private var sessionProgressText: String {
-        let limit = store.sessionLimitText
-        guard let sessionId = store.state.currentSessionId else { return limit }
-        let sending = store.state.pending.contains { $0.sessionId == sessionId }
-        return sending ? "録音データを送信中・\(limit)" : limit
-    }
-
-    private func formatTime(_ time: TimeInterval) -> String {
-        let minutes = Int(time) / 60
-        let seconds = Int(time) % 60
-        return String(format: "%02d:%02d", minutes, seconds)
-    }
 }
 
 // MARK: - Subviews
 
-/// The account's recording time under the visualizer: what was given, what is left, and apart from it how
-/// long one recording may be. While recording only the balance at the start stays.
 struct RecordingQuotaNote: View {
     let state: RecordingState
     let retry: () -> Void
 
     var body: some View {
-        VStack(spacing: 6) {
-            if let quota = state.quota {
-                if !state.isRecording, let note = quota.grantNote {
-                    Text(note)
+        VStack(spacing: 16) {
+            VStack(spacing: 6) {
+                Text(state.isRecording ? "保有クレジット（録音開始時点）" : "保有クレジット")
+                    .font(.subheadline)
+                if !state.isRecording && state.quotaIsLoading {
+                    Text("確認しています…")
+                } else if let quota = state.isRecording ? state.startingQuota : state.quota {
+                    Text(quota.remainingSeconds.map(RecordingQuota.exact) ?? "無制限")
+                        .font(.title2.bold())
+                    if !state.isRecording && quota.isUsedUp {
+                        Text(quota.limitSeconds == 0 ? "登録時の無料枠は付与されていません" : "録音できる時間を使い切りました")
+                    }
+                    if quota.renews && !quota.renewsOn.isEmpty && !quota.isUnlimited {
+                        Text("次回更新日 \(quota.renewsOn)")
+                    }
+                } else {
+                    Text("残り時間を確認できませんでした")
+                    Button("もう一度確認する", action: retry).underline().buttonStyle(.plain)
                 }
-                if quota.limitSeconds != 0 {
-                    Text(state.isRecording ? "録音開始時点：\(quota.summary)" : quota.summary)
-                        .fontWeight(.semibold)
-                        .foregroundColor(quota.isUsedUp ? .accentCoral : .white)
+            }
+            .font(.footnote)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .background(.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 18))
+
+            if state.isRecording, let deadline = state.sessionDeadline {
+                VStack(spacing: 5) {
+                    Text("今回の録音").font(.headline)
+                    let elapsed = Int(state.recordingDuration)
+                    Text(String(format: "%02d:%02d", elapsed / 60, elapsed % 60))
+                        .font(.system(size: 48, weight: .medium, design: .rounded))
+                        .monospacedDigit().accessibilityLabel("経過 \(elapsed / 60)分\(elapsed % 60)秒")
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text(RecordingQuota.countdown(deadline.timeIntervalSince(context.date)))
+                            .font(.title3.bold()).monospacedDigit()
+                    }
+                    Text("時間になると自動で終了します").font(.footnote)
                 }
-                if !state.isRecording, !quota.isUsedUp {
-                    Text("1回の録音は最大\(RecordingLimits.maxMinutes)分です")
-                }
-            } else if state.quotaIsLoading {
-                Text("録音の残り時間を確認しています…")
-            } else if !state.isRecording {
-                Text("録音の残り時間を確認できませんでした")
-                Button("もう一度確認する", action: retry)
-                    .fontWeight(.semibold)
-                    .underline()
+            } else if let quota = state.quota, !state.quotaIsLoading, !quota.isUsedUp {
+                let limit = quota.sessionSeconds(maximum: RecordingLimits.maxSessionSeconds)
+                Text("今回の録音は最大\(RecordingQuota.exact(limit))").font(.headline)
             }
         }
-        .font(.footnote)
-        .foregroundColor(.white.opacity(0.85))
+        .foregroundStyle(.white)
         .multilineTextAlignment(.center)
     }
 }
@@ -337,7 +314,7 @@ struct PendingRecordingsPanel: View {
             if pending.count > maxVisibleRows {
                 Text("ほか \(pending.count - maxVisibleRows)件")
                     .font(.caption)
-                    .foregroundColor(.white.opacity(0.75))
+                    .foregroundColor(.white)
             }
 
             Button(action: {
@@ -356,7 +333,7 @@ struct PendingRecordingsPanel: View {
                 .padding(.vertical, 10)
                 .background(
                     Capsule()
-                        .fill(Color.white.opacity(0.2))
+                        .fill(Color.black.opacity(0.16))
                         .overlay(Capsule().stroke(Color.white.opacity(0.3), lineWidth: 1))
                 )
             }
@@ -365,7 +342,7 @@ struct PendingRecordingsPanel: View {
         .padding(14)
         .background(
             RoundedRectangle(cornerRadius: 16)
-                .fill(Color.white.opacity(0.12))
+                .fill(Color.black.opacity(0.12))
                 .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.25), lineWidth: 1))
         )
         .confirmationDialog(
@@ -399,7 +376,7 @@ struct PendingRecordingsPanel: View {
 
                 Text(statusText(for: record))
                     .font(.caption)
-                    .foregroundColor(.white.opacity(0.75))
+                    .foregroundColor(.white)
                     .lineLimit(2)
             }
 
@@ -408,7 +385,7 @@ struct PendingRecordingsPanel: View {
             Button(action: { recordToDelete = record }) {
                 Image(systemName: "trash")
                     .font(.system(size: 15))
-                    .foregroundColor(.white.opacity(0.85))
+                    .foregroundColor(.white)
                     .padding(4)
             }
             .disabled(record.state == .uploading)
@@ -467,13 +444,13 @@ struct ErrorMessageView: View {
             Spacer()
             Button(action: onClose) {
                 Image(systemName: "xmark.circle.fill")
-                    .foregroundColor(.white.opacity(0.6))
+                    .foregroundColor(.white)
             }
         }
         .padding()
         .background(
             RoundedRectangle(cornerRadius: 12)
-                .fill(Color.accentCoral.opacity(0.3))
+                .fill(Color.black.opacity(0.24))
         )
         .padding(.horizontal, 24)
     }
@@ -522,7 +499,7 @@ struct RecordingButton: View {
     let userAccountManager = UserAccountManager(subjectManager: subjectManager)
     let recordingStore = RecordingStore(subjectManager: subjectManager, userAccountManager: userAccountManager)
 
-    FullScreenRecordingView()
+    FullScreenRecordingView(target: RecordingTarget(account: "preview", subjectId: "preview"))
         .environmentObject(subjectManager)
         .environmentObject(userAccountManager)
         .environmentObject(recordingStore)

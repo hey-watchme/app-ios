@@ -62,7 +62,9 @@ final class SubjectManager: ObservableObject {
     /// Empty for one's own subjects, and while screenshots for the store and the site are taken.
     var sampleNameSuffix: String { isSampleSelected && !Showcase.isOn ? "（見本）" : "" }
 
-    /// The subject a signed-in user records for when the sample is on screen: their own first.
+    private(set) var loadedForAccount: String?
+
+    /// Used only for the explicit return-from-sample banner action.
     var ownRecordingSubject: SubjectEntry? {
         ownSubjects.first(where: { $0.canRecord })
     }
@@ -92,6 +94,7 @@ final class SubjectManager: ObservableObject {
         do {
             let subjects = try await fetchSubjects(userId: userId)
             await MainActor.run {
+                loadedForAccount = userId
                 state = .available(subjects)
                 // The sample shown in sample mode (signed out) is never saved; after signing in
                 // it must not stay selected. A choice the user made while signed in is saved.
@@ -128,6 +131,7 @@ final class SubjectManager: ObservableObject {
             let sample = try await fetchSample()
             await MainActor.run {
                 // The list and the selection together, so the dashboard is laid out once.
+                loadedForAccount = nil
                 state = .available(sample.map { [$0] } ?? [])
                 selectedSubjectID = sample?.subjectId
             }
@@ -280,6 +284,7 @@ final class SubjectManager: ObservableObject {
 
     @MainActor
     func clearState() {
+        loadedForAccount = nil
         state = .idle
         selectedSubjectID = nil
         UserDefaults.standard.removeObject(forKey: selectedSubjectIDKey)

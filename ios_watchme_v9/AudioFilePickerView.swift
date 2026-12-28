@@ -11,8 +11,8 @@ import UniformTypeIdentifiers
 import AVFoundation
 
 struct AudioFilePickerView: View {
+    let target: RecordingTarget
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject var subjectManager: SubjectManager
     @EnvironmentObject var userAccountManager: UserAccountManager
     @EnvironmentObject var recordingStore: RecordingStore
 
@@ -62,11 +62,11 @@ struct AudioFilePickerView: View {
             return
         }
 
-        guard subjectManager.selectedSubjectID != nil else {
+        guard recordingStore.recordingAccess == .allowed(target) else {
             await MainActor.run {
                 ToastManager.shared.showError(
-                    title: "分析対象が選ばれていません",
-                    subtitle: "分析対象を選ぶか、追加してください"
+                    title: "取り込めませんでした",
+                    subtitle: RecordingAccess.changed
                 )
                 dismiss()
             }
@@ -83,7 +83,7 @@ struct AudioFilePickerView: View {
             // after the security-scoped access to the original ends.
             let (copy, dates) = try copyWithDates(from: fileURL)
             defer { try? FileManager.default.removeItem(at: copy) }
-            try await recordingStore.importFile(at: copy, originalDates: dates)
+            try await recordingStore.importFile(for: target, at: copy, originalDates: dates)
         } catch {
             await MainActor.run {
                 ToastManager.shared.showError(title: "取り込めませんでした", subtitle: error.localizedDescription)

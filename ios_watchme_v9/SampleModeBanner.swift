@@ -3,7 +3,7 @@
 //  ios_watchme_v9
 //
 //  Banner above the footer while the sample is shown. Signed-out visitors
-//  (sample mode) get a "使い始める" button that opens the sign-up sheet; signed-in
+//  (sample mode) get a "サンプルを終了" button that opens the sign-up sheet; signed-in
 //  users who opened the sample can go back to their own record.
 //
 
@@ -14,7 +14,7 @@ struct SampleModeBanner: View {
     let onPrimary: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 6) {
             Image(systemName: "sparkles.rectangle.stack")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundColor(Color.accentTeal)
@@ -35,10 +35,11 @@ struct SampleModeBanner: View {
             Spacer(minLength: 4)
 
             Button(action: onPrimary) {
-                Text(isGuest ? "使い始める" : "自分の記録へ")
+                Text(isGuest ? "サンプルを終了" : "自分の記録へ")
                     .font(.system(size: 14, weight: .bold))
                     .foregroundColor(Color.darkBase)
-                    .padding(.horizontal, 14)
+                    .fixedSize()
+                    .padding(.horizontal, 10)
                     .frame(height: 34)
                     .background(Capsule().fill(Color.accentTeal))
             }

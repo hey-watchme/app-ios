@@ -21,6 +21,9 @@ struct SignUpPromptView: View {
     @State private var showLogin = false
 
     private var message: String {
+        if action == "録音する" {
+            return "サンプルには録音できません。会員登録またはログイン後、録音する分析対象を選んでください"
+        }
         if action != nil {
             return "アカウント登録して、会話の分析を始めましょう。"
         }

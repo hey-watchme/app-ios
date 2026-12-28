@@ -91,7 +91,7 @@ struct MainAppView: View {
     /// Shown over the sample when a visitor arrives from the onboarding: they choose to look
     /// at the sample or to sign up, so the sample never appears without explanation.
     @State private var showSampleIntro = false
-    @State private var showRecordingSheet = false
+    @State private var recordingTarget: RecordingTarget?
     @State private var aiConsentGranted = false
     @ObservedObject private var noticeCards = NoticeCardQueue.shared
     @State private var showMicTip = false
@@ -147,7 +147,13 @@ struct MainAppView: View {
     // MARK: - Extracted Views
 
     private var homeContent: some View {
-        ContentView(showRecordingSheet: $showRecordingSheet)
+        ContentView(showRecordingSheet: .constant(recordingTarget != nil), onRecord: {
+            if showMicTip {
+                showMicTip = false
+                hasSeenMicTip = true
+            }
+            handleRecordTap()
+        })
             .environmentObject(userAccountManager)
             .environmentObject(subjectManager)
             .environmentObject(dataManager)
@@ -155,7 +161,7 @@ struct MainAppView: View {
     }
 
     private var reportContent: some View {
-        ReportView()
+        ReportView(isVisible: selectedTab == .report)
             .environmentObject(userAccountManager)
             .environmentObject(subjectManager)
             .environmentObject(dataManager)
@@ -240,20 +246,26 @@ struct MainAppView: View {
                     .environmentObject(subjectManager)
                     .environmentObject(toastManager)
             }
-            .sheet(isPresented: $showRecordingSheet) {
+            .sheet(item: $recordingTarget) { target in
                 ZStack {
-                    if aiConsentGranted || AIProcessingConsent.isGranted(userId: userAccountManager.currentUser?.id) {
-                        FullScreenRecordingView()
+                    if recordingStore.recordingAccess != .allowed(target) {
+                        Color.clear.onAppear { recordingTarget = nil }
+                    } else if aiConsentGranted {
+                        FullScreenRecordingView(target: target)
                             .environmentObject(subjectManager)
                             .environmentObject(userAccountManager)
                             .environmentObject(recordingStore)
                     } else {
                         AIProcessingConsentView(
                             onAgree: {
+                                guard recordingStore.recordingAccess == .allowed(target) else {
+                                    recordingTarget = nil
+                                    return
+                                }
                                 AIProcessingConsent.grant(userId: userAccountManager.currentUser?.id)
                                 aiConsentGranted = true
                             },
-                            onDecline: { showRecordingSheet = false }
+                            onDecline: { recordingTarget = nil }
                         )
                     }
 
@@ -268,26 +280,16 @@ struct MainAppView: View {
         }
     }
 
-    /// Record button. Signed-out visitors are asked to sign up. Signed-in users who are
-    /// looking at the sample record for their own subject (the sample is read-only).
     private func handleRecordTap() {
-        if isGuest {
+        switch recordingStore.recordingAccess {
+        case .signUp:
             userAccountManager.promptSignUp("録音する")
-            return
+        case .denied(let message):
+            toastManager.showError(title: "録音できません", subtitle: message)
+        case .allowed(let target):
+            aiConsentGranted = AIProcessingConsent.isGranted(userId: userAccountManager.currentUser?.id)
+            recordingTarget = target
         }
-        if subjectManager.isSampleSelected {
-            guard let own = subjectManager.ownRecordingSubject else {
-                toastManager.showError(title: "録音できません", subtitle: "サンプルには録音できません。先に分析対象を追加してください")
-                return
-            }
-            subjectManager.selectSubject(own.subjectId)
-        }
-        if subjectManager.selectedEntry?.isViewer == true {
-            toastManager.showError(title: "録音できません", subtitle: "この分析対象は閲覧のみです。録音は、録音・編集できる人が行います")
-            return
-        }
-        aiConsentGranted = AIProcessingConsent.isGranted(userId: userAccountManager.currentUser?.id)
-        showRecordingSheet = true
     }
 
     private func handleSampleBannerAction() {
@@ -631,7 +633,7 @@ struct CustomFooterNavigation: View {
                 .shadow(color: Color.black.opacity(0.25), radius: 8, x: 0, y: 3)
         }
         .buttonStyle(.plain)
-        .disabled(!isSubjectSelected)
+        // Keep the recording guidance reachable even when the list is empty.
         .frame(width: 52, height: 52)
         .overlay(alignment: .topTrailing) {
             if showMicTip && isSubjectSelected {

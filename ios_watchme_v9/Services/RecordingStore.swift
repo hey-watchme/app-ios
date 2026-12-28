@@ -29,6 +29,8 @@ struct RecordingState {
 
     // The account's recording time (nil until read, or when it could not be read)
     var quota: RecordingQuota?
+    var startingQuota: RecordingQuota?
+    var sessionDeadline: Date?
     var quotaIsLoading = false
     var stoppedByQuota = false
 
@@ -70,7 +72,6 @@ final class RecordingStore: ObservableObject {
         self.userAccountManager = userAccountManager
 
         setupBindings()
-        uploader.defaultSubjectId = { [weak subjectManager] in subjectManager?.selectedSubjectID }
         uploader.start()
     }
 
@@ -135,23 +136,31 @@ final class RecordingStore: ObservableObject {
     private let startGate = RecordingStartGate()
     var isStarting: Bool { startGate.isStarting }
 
-    func startRecording() {
+    var recordingAccess: RecordingAccess {
+        let subjects: [SubjectEntry]?
+        if case .available(let entries) = subjectManager.state {
+            subjects = entries
+        } else {
+            subjects = nil
+        }
+        return .resolve(signedIn: userAccountManager.authState.isAuthenticated,
+                        canWrite: !userAccountManager.requireWritePermission(),
+                        account: userAccountManager.effectiveUserId, loadedFor: subjectManager.loadedForAccount,
+                        selected: subjectManager.selectedSubjectID, subjects: subjects)
+    }
+
+    func startRecording(for target: RecordingTarget) {
         guard !state.isRecording, !audioService.isRecording, !isStarting else {
             RecordingEventLog.write("ignored duplicate start request")
             return
         }
-        guard !userAccountManager.requireWritePermission() else {
-            presentError("録音には会員登録が必要です")
+        guard recordingAccess == .allowed(target) else {
+            presentError(RecordingAccess.changed)
             return
         }
-        guard let userId = userAccountManager.effectiveUserId else {
-            presentError("ユーザー情報が取得できないため、録音を始められませんでした")
-            return
-        }
-        let selected = subjectManager.selectedSubjectID
         clearError()
         startGate.begin {
-            await self.prepareRecording(userId: userId, selected: selected)
+            await self.prepareRecording(for: target)
         }
         RecordingEventLog.write("recording start requested")
     }
@@ -162,29 +171,13 @@ final class RecordingStore: ObservableObject {
         RecordingEventLog.write("recording start cancelled")
     }
 
-    private func prepareRecording(userId: String, selected: String?) async {
-        let subjectId: String
-        if let selected {
-            subjectId = selected
-        } else {
-            do {
-                subjectId = try await subjectManager.createSubject()
-                guard !Task.isCancelled, userAccountManager.effectiveUserId == userId else { return }
-                await subjectManager.loadSubjects(for: userId)
-                guard !Task.isCancelled, userAccountManager.effectiveUserId == userId else { return }
-                subjectManager.selectSubject(subjectId)
-            } catch {
-                guard !Task.isCancelled else { return }
-                presentError("分析対象を用意できませんでした: \(error.localizedDescription)")
-                return
-            }
-        }
-        guard !subjectManager.isSampleSelected else {
-            presentError("サンプルには録音できません。ご自分の分析対象を選んでください")
-            return
-        }
+    private func prepareRecording(for target: RecordingTarget) async {
+        let userId = target.account
+        let subjectId = target.subjectId
+        guard !Task.isCancelled, recordingAccess == .allowed(target) else { return }
         let granted = await requestMicrophonePermissionIfNeeded()
         guard !Task.isCancelled else { return }
+        guard recordingAccess == .allowed(target) else { presentError(RecordingAccess.changed); return }
         guard granted else {
             presentError("マイクへのアクセスが許可されていません。設定アプリから許可してください。")
             return
@@ -192,16 +185,17 @@ final class RecordingStore: ObservableObject {
 
         let quota = await RecordingQuota.fetch()
         guard !Task.isCancelled, !state.isRecording, !audioService.isRecording else { return }
-        guard userAccountManager.effectiveUserId == userId, subjectManager.selectedSubjectID == subjectId,
-              !subjectManager.isSampleSelected else {
-            presentError("アカウントまたは分析対象が変わりました。もう一度お試しください。")
+        guard recordingAccess == .allowed(target) else {
+            presentError(RecordingAccess.changed)
             return
         }
+        quotaRead += 1
+        state.quotaIsLoading = false
+        state.quota = quota
         guard let quota else {
             presentError("残り時間を取得できず、録音を開始できませんでした。少し待ってから、もう一度録音ボタンを押してください。")
             return
         }
-        state.quota = quota
         quotaOwner = userId
         if quota.isUsedUp {
             presentError(quota.usedUpMessage)
@@ -215,7 +209,8 @@ final class RecordingStore: ObservableObject {
             let sessionId = try audioService.startSession(subjectId: subjectId, timezone: subjectManager.selectedTimezone,
                                                           limitSeconds: remaining)
             quotaEndsSession = remaining.map { $0 < AudioRecorderService.maxSessionSeconds } ?? false
-            sessionLimitSeconds = quotaEndsSession ? remaining : nil
+            state.startingQuota = quota
+            state.sessionDeadline = Date().addingTimeInterval(quota.sessionSeconds(maximum: AudioRecorderService.maxSessionSeconds))
             state.isRecording = true
             uploader.isRecording = true
             state.isInterrupted = false
@@ -277,13 +272,6 @@ final class RecordingStore: ObservableObject {
     }
 
     private var quotaEndsSession = false
-    private var sessionLimitSeconds: TimeInterval?
-
-    /// How long the current recording can run: the per-recording limit, or what is left of the month.
-    var sessionLimitText: String {
-        guard let sessionLimitSeconds else { return "1回の上限の\(Self.maxMinutes)分で自動的に終了します" }
-        return "録音時間の残り\(RecordingQuota.exact(sessionLimitSeconds))で自動的に終了します"
-    }
 
     private var stoppedByUser: String?
 
@@ -296,21 +284,21 @@ final class RecordingStore: ObservableObject {
 
     /// Import an audio or video file: cut it into 5-minute chunks stamped with when it was
     /// recorded, journal them and send them like a live recording. No length limit.
-    func importFile(at url: URL, originalDates: AudioImporter.FileDates?) async throws {
-        guard let subjectId = subjectManager.selectedSubjectID else {
-            throw AudioImportError.readFailed("分析対象が選ばれていません")
+    func importFile(for target: RecordingTarget, at url: URL, originalDates: AudioImporter.FileDates?) async throws {
+        func validateTarget() throws {
+            guard !Task.isCancelled, recordingAccess == .allowed(target) else {
+                throw AudioImportError.readFailed(RecordingAccess.changed)
+            }
         }
-        guard !subjectManager.isSampleSelected else {
-            throw AudioImportError.readFailed("サンプルには取り込めません。ご自分の分析対象を選んでください")
-        }
-        guard let account = userAccountManager.effectiveUserId else {
-            throw AudioImportError.readFailed("ログイン状態を確認してください。")
-        }
+        try validateTarget()
+        let subjectId = target.subjectId
+        let account = target.account
         let timezone = subjectManager.selectedTimezone
         var shown = -1
         let result = try await AudioImporter.importFile(
             at: url, originalDates: originalDates, subjectId: subjectId, timezone: timezone,
             shouldSend: { startedAt, duration in
+                try validateTarget()
                 let day: String?
                 do {
                     day = try await SupabaseDataManager(userAccountManager: self.userAccountManager)
@@ -318,9 +306,7 @@ final class RecordingStore: ObservableObject {
                 } catch {
                     throw AudioImportError.readFailed("同じ日時の録音があるか確認できませんでした。通信状態をご確認ください。")
                 }
-                guard account == self.userAccountManager.effectiveUserId, subjectId == self.subjectManager.selectedSubjectID else {
-                    throw AudioImportError.readFailed("分析対象が変わりました。もう一度お試しください。")
-                }
+                try validateTarget()
                 if let day {
                     ImportNotices.shared.pin(ImportNotice(account: account, subject: subjectId, date: startedAt,
                                                          timezone: timezone, recordedDay: day))
@@ -330,6 +316,7 @@ final class RecordingStore: ObservableObject {
                 guard let quota = await RecordingQuota.fetch() else {
                     throw AudioImportError.readFailed("残り時間を取得できず、取り込みを開始できませんでした。少し待ってから、もう一度お試しください。")
                 }
+                try validateTarget()
                 self.state.quota = quota
                 if quota.isUsedUp { throw AudioImportError.readFailed(quota.usedUpMessage) }
                 if let remaining = quota.remainingSeconds, duration > remaining {
@@ -349,7 +336,7 @@ final class RecordingStore: ObservableObject {
         importSessions[result.sessionId] = result.chunkCount
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ja_JP")
-        formatter.timeZone = subjectManager.selectedTimezone
+        formatter.timeZone = timezone
         formatter.dateFormat = "M/d HH:mm"
         let minutes = Int((result.durationSeconds / 60).rounded())
         ToastManager.shared.announce(

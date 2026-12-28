@@ -9,6 +9,7 @@
 import SwiftUI
 
 struct ReportView: View {
+    var isVisible = true
     @EnvironmentObject var userAccountManager: UserAccountManager
     @EnvironmentObject var subjectManager: SubjectManager
     @EnvironmentObject var dataManager: SupabaseDataManager
@@ -44,7 +45,8 @@ struct ReportView: View {
                 // .padding(.bottom, 16)
 
                 // Daily Tab Only (for now)
-                DailyReportView()
+                DailyReportView(isVisible: isVisible)
+                    .id(subjectManager.selectedSubjectID)
                     .environmentObject(subjectManager)
                     .environmentObject(dataManager)
             }

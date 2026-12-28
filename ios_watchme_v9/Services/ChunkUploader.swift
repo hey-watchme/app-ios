@@ -216,7 +216,7 @@ final class ChunkUploader: NSObject, ObservableObject {
     // MARK: - Reconcile (launch / foreground)
 
     /// Make the journal match reality: repair chunks left open by a crash, re-queue uploads
-    /// whose background task no longer exists, and adopt stray recordings on disk.
+    /// whose background task no longer exists.
     private func reconcile() async {
         // 1. Chunks still marked "recording" were cut off by a crash or a kill.
         for record in await journal.records(in: .recording) where !isRecordingNow(record.id) {
@@ -230,10 +230,9 @@ final class ChunkUploader: NSObject, ObservableObject {
             await journal.update(id: record.id) { $0.state = .recorded; $0.nextRetryAt = nil }
         }
 
-        // 3. Files whose record is gone (journal lost) or that predate the journal.
-        await adoptStrayFiles()
+        // Leave unjournaled files untouched. The current selection cannot prove their origin.
 
-        // 4. Records whose file is gone cannot be sent: drop them.
+        // 3. Records whose file is gone cannot be sent: drop them.
         for record in await journal.all() where !record.fileExists && record.state != .recording {
             await journal.remove(id: record.id)
         }
@@ -271,43 +270,6 @@ final class ChunkUploader: NSObject, ObservableObject {
             print("❌ [Uploader] could not recover \(record.fileName): \(error)")
         }
     }
-
-    /// Any .wav / .m4a under Documents/<date>/ that no record points to.
-    private func adoptStrayFiles() async {
-        guard let subjectId = defaultSubjectId?() else { return }
-        let known = Set(await journal.all().map(\.fileName))
-        let root = UploadJournal.documentsDirectory
-        guard let dirs = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey]) else { return }
-        for dir in dirs where dir.lastPathComponent.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil {
-            guard (try? dir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
-                  let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.creationDateKey]) else { continue }
-            for file in files where ["wav", "m4a"].contains(file.pathExtension.lowercased()) {
-                let fileName = "\(dir.lastPathComponent)/\(file.lastPathComponent)"
-                guard !known.contains(fileName),
-                      file.lastPathComponent.range(of: #"^\d{2}-\d{2}-\d{2}\.(wav|m4a)$"#, options: .regularExpression) != nil,
-                      (try? file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else { continue }
-                let created = (try? file.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? Date()
-                // A stray WAV may have been cut off by a crash before the journal knew it: fix the header sizes
-                // from the file length (harmless on a complete file).
-                if file.pathExtension.lowercased() == "wav" {
-                    _ = try? WAVFile.repairHeader(at: file)
-                }
-                // Old leftovers (from before the journal existed) are not sent on their own: the person decides.
-                let isOld = Date().timeIntervalSince(created) > 7 * 24 * 3600
-                var record = ChunkRecord(id: UUID().uuidString, fileName: fileName, subjectId: subjectId, recordedAt: created,
-                                         sessionId: nil, sequence: nil, durationSeconds: WAVFile.duration(of: file),
-                                         state: isOld ? .blocked : .recorded)
-                if isOld {
-                    record.lastError = "以前の録音が端末に残っていました。送るには「今すぐ再送」、要らなければ削除"
-                }
-                await journal.add(record)
-                print("📎 [Uploader] adopted a stray recording: \(fileName)\(isOld ? " (old, blocked)" : "")")
-            }
-        }
-    }
-
-    /// The device to attribute stray files to (the selected one). Set by RecordingStore.
-    var defaultSubjectId: (() -> String?)?
 
     // MARK: - Sending
 
@@ -633,8 +595,7 @@ final class ChunkUploader: NSObject, ObservableObject {
         do {
             try FileManager.default.removeItem(at: record.fileURL)
         } catch {
-            // The server has it; a leftover file is adopted and re-sent later, and the server
-            // treats the repeat as the same recording. Not worth bothering the person.
+            // The server already has it. Never infer a new subject for this leftover file.
             print("⚠️ [Uploader] uploaded but could not delete \(record.fileName): \(error)")
         }
         await journal.remove(id: id)
