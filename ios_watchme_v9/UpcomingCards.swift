@@ -25,7 +25,7 @@ enum UpcomingCard: CaseIterable {
         switch self {
         case .timeline: return "録音すると、ここに1分ごとの音声イベントが表示されます。"
         case .summary: return "分析が終わると、会話の内容がここに短くまとまります。"
-        case .events: return "褒める・促す などのやりとりや、笑い声が聞こえると、ここに回数が表示されます。"
+        case .events: return "会話ややりとり、笑い声などが聞こえると、ここに回数が表示されます。"
         case .communication: return "誰から誰への言葉かが分かると、ここに表示されます。"
         case .people: return "人物が検出されると、ここに表示されます。"
         }

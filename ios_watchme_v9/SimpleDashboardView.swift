@@ -63,6 +63,7 @@ struct SimpleDashboardView: View {
         } else {
             DayContentView(subjectId: subjectManager.selectedSubjectID, localDate: localDate,
                            summary: dashboardSummary, blocks: timeBlocks, upcoming: today && canRecordHere,
+                           subjectName: subjectManager.selectedSubject?.name ?? "",
                            onOpenSpot: { selectedSpotForDetail = $0 })
         }
     }

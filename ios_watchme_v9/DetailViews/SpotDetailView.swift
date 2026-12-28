@@ -127,7 +127,8 @@ struct SpotDetailView: View {
 
                     // Who the analysis heard in this recording, with their voices (how the app heard it)
                     if let recordedAt = spotData.recordedAt, segmentsStore.run != nil {
-                        PeopleHeardCard(people: heardPeople, onAsk: canName ? { askingWho = $0 } : nil)
+                        PeopleHeardCard(people: heardPeople, onAsk: canName ? { askingWho = $0 } : nil,
+                                        subjectName: subjectManager.selectedSubject?.name ?? "")
                             .task(id: "\(recordedAt)-\(segmentsStore.segments.count)-\(namesGiven)") {
                                 heardPeople = await DaySegmentsStore.people(
                                     subjectId: spotData.subjectId, recordedAt: recordedAt,

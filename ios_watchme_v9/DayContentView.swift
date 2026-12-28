@@ -20,6 +20,7 @@ struct DayContentView: View {
     /// Today, for someone who can record: what has nothing yet is shown as what will come (UpcomingCards.swift).
     /// A past day stays as it is; nothing more is coming there.
     var upcoming = false
+    var subjectName: String? = nil
     let onOpenSpot: (DashboardTimeBlock) -> Void
 
     @StateObject private var daySegments = DaySegmentsStore()
@@ -61,12 +62,13 @@ struct DayContentView: View {
                 VStack(spacing: 16) {
                     if daySegments.loaded {
                         let coming = upcoming && !(blocks.isEmpty && summary == nil)
-                        HomeEventRankingCard(store: daySegments)
-                        if coming && !daySegments.hasEvents { UpcomingCardView(card: .events) }
+                        let sounds = DaySound.heard(in: blocks.compactMap { SpotReading.parse($0.readingRaw) })
+                        HomeEventRankingCard(store: daySegments, sounds: sounds)
+                        if coming && !daySegments.hasEvents && sounds.isEmpty { UpcomingCardView(card: .events) }
                         HomeWhoToWhomCard(store: daySegments)
                         if coming && !daySegments.hasExchanges { UpcomingCardView(card: .communication) }
                         PeopleHeardCard(people: daySegments.people, subtitle: "\(daySegments.recordings)件の録音から",
-                                        askElsewhere: upcoming)
+                                        askElsewhere: upcoming, subjectName: subjectName)
                         if coming && daySegments.people.isEmpty { UpcomingCardView(card: .people) }
                     } else if !blocks.isEmpty {
                         DayCardsSkeleton()
@@ -110,7 +112,8 @@ struct DayScreen: View {
                 Text("記録を読み込めませんでした")
                 Button("再読み込み") { Task { await load() } }
             } else {
-                DayContentView(subjectId: subjectId, localDate: localDate, summary: summary, blocks: blocks) {
+                DayContentView(subjectId: subjectId, localDate: localDate, summary: summary, blocks: blocks,
+                               subjectName: subjectManager.selectedSubject?.name ?? "") {
                     selectedSpot = $0
                 }
                 .padding(.horizontal, 20)

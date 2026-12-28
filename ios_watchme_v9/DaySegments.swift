@@ -34,6 +34,8 @@ final class DaySegmentsStore: ObservableObject {
         let body: [String]?
         let who: String?
         let to_whom: String?
+        var kind: String? = nil
+        var act: String? = nil
     }
     private struct Run: Decodable {
         let recorded_at: String
@@ -51,6 +53,14 @@ final class DaySegmentsStore: ObservableObject {
 
     private static let page = 1000
 
+    init() {}
+    /// With its data given: previews and tests.
+    init(rows: [Row], recordings: Int = 1) {
+        self.rows = rows
+        self.recordings = recordings
+        loaded = true
+    }
+
     func load(subjectId: String, localDate: String) async {
         let client = SupabaseClientManager.shared.client
         defer { if !Task.isCancelled { loaded = true } }
@@ -67,7 +77,7 @@ final class DaySegmentsStore: ObservableObject {
             var from = 0
             while true {
                 let page: [Row] = try await client.from("spot_segments")
-                    .select("recorded_at, version, mood, vocal, body, who, to_whom")
+                    .select("recorded_at, version, mood, vocal, body, who, to_whom, kind, act")
                     .eq("subject_id", value: subjectId).eq("local_date", value: localDate)
                     .order("recorded_at").order("seq")
                     .range(from: from, to: from + Self.page - 1)
@@ -126,20 +136,59 @@ final class DaySegmentsStore: ObservableObject {
 extension DaySegmentsStore.Row {
     var isEvent: Bool { (mood ?? "neutral") != "neutral" || !(vocal ?? []).isEmpty || !(body ?? []).isEmpty }
     var isExchange: Bool { (mood ?? "neutral") != "neutral" && !(to_whom ?? "").isEmpty }
+    var isSpoken: Bool { kind == "speech" || (kind == "added" && act != nil && act != "none") }
+}
+
+/// Ordinary talk, which has no kind and no points but is most of what happens: a day of talking is not "one sniff"
+/// (2026-12-29 owner).
+struct DayTalk: Equatable {
+    let name: String
+    let count: Int
+
+    static func counts(_ rows: [DaySegmentsStore.Row]) -> [DayTalk] {
+        let spoken = rows.filter(\.isSpoken)
+        // One voice and nobody spoken to: talking to oneself (or to the phone). With others there, only "said".
+        let voices = Dictionary(grouping: spoken, by: \.recorded_at).mapValues { Set($0.compactMap(\.who).filter { $0 != "不明" && !$0.isEmpty }) }
+        var count: [String: Int] = [:]
+        for row in spoken where (row.mood ?? "neutral") == "neutral" {
+            let name = !(row.to_whom ?? "").isEmpty ? "会話" : (voices[row.recorded_at]?.count ?? 0) <= 1 ? "ひとりごと" : "発言"
+            count[name, default: 0] += 1
+        }
+        return ["会話", "発言", "ひとりごと"].compactMap { name in count[name].map { DayTalk(name: name, count: $0) } }
+    }
+}
+
+/// The sounds around the voices, as the short recordings of the day were heard (SpotReading.heard): in how many
+/// recordings, since a hum that goes on has no count of its own.
+struct DaySound: Equatable {
+    let name: String
+    let recordings: Int
+
+    static func heard(in readings: [SpotReading]) -> [DaySound] {
+        var count: [String: Int] = [:], order: [String] = []
+        for reading in readings {
+            let names = Set((reading.heard ?? []).filter { ["around", "room", "behind"].contains($0.kind) }.compactMap(\.name).filter { !$0.isEmpty })
+            for name in (reading.heard ?? []).compactMap(\.name) where names.contains(name) && !order.contains(name) { order.append(name) }
+            for name in names { count[name, default: 0] += 1 }
+        }
+        return order.map { DaySound(name: $0, recordings: count[$0] ?? 1) }
+    }
 }
 
 extension DaySegmentsStore {
     /// Whether the day's cards below have anything to list
-    var hasEvents: Bool { rows.contains(where: \.isEvent) }
+    var hasEvents: Bool { rows.contains { $0.isEvent || $0.isSpoken } }
     var hasExchanges: Bool { rows.contains(where: \.isExchange) }
 }
 
 // MARK: - What happened
 
 /// The day's kinds of exchange and the sounds, counted segment by segment exactly as the timeline holds them
-/// (the same names and colours as its filter): nothing is grouped or picked here.
+/// (the same names and colours as its filter): nothing is grouped or picked here. First the ordinary talk, then the
+/// kinds and the sounds people made, then what else was heard.
 struct HomeEventRankingCard: View {
     @ObservedObject var store: DaySegmentsStore
+    var sounds: [DaySound] = []
 
     private struct Entry: Identifiable {
         let id: String
@@ -168,7 +217,8 @@ struct HomeEventRankingCard: View {
 
     var body: some View {
         let list = entries
-        if !list.isEmpty {
+        let talk = DayTalk.counts(store.rows)
+        if !list.isEmpty || !talk.isEmpty || !sounds.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text("この日の出来事")
@@ -178,8 +228,15 @@ struct HomeEventRankingCard: View {
                     Text("\(store.recordings)件の録音から")
                         .font(.system(size: 12))
                         .foregroundColor(Color(white: 0.5))
-                    InfoButton(text: "録音ごとのタイムラインと同じ区切りを、そのまま数えたものです。やりとりの種類（色）は、タイムラインの絞り込みと同じ名前です。声や体の音（絵文字）は、その音が聞こえた区切りの数です。")
+                    InfoButton(text: "録音ごとのタイムラインと同じ区切りを、そのまま数えたものです。やりとりの種類（色）は、タイムラインの絞り込みと同じ名前です。声や体の音（絵文字）は、その音が聞こえた区切りの数です。\n「会話」「発言」「ひとりごと」は、種類のつかないふつうの声の区切りの数です。「聞こえた音」は、3分までの録音で声のほかに聞こえたものです。")
                 }
+                if !talk.isEmpty {
+                    part("話していたこと")
+                    ForEach(talk, id: \.name) { item in
+                        plain(icon: item.name == "会話" ? "bubble.left.and.bubble.right.fill" : "bubble.left.fill", item.name, "\(item.count)回")
+                    }
+                }
+                if !list.isEmpty && (!talk.isEmpty || !sounds.isEmpty) { part("やりとりと声・体の音") }
                 let top = list.first?.count ?? 1
                 ForEach(Array(list.prefix(showsAll ? list.count : Self.shown).enumerated()), id: \.element.id) { index, entry in
                     row(rank: index + 1, entry: entry, top: top)
@@ -195,8 +252,25 @@ struct HomeEventRankingCard: View {
                     }
                     .buttonStyle(.plain)
                 }
+                if !sounds.isEmpty {
+                    part("聞こえた音")
+                    ForEach(sounds, id: \.name) { plain(icon: "ear", $0.name, "\($0.recordings)件の録音") }
+                }
             }
             .detailCard()
+        }
+    }
+
+    private func part(_ title: String) -> some View {
+        Text(title).font(.system(size: 12, weight: .semibold)).foregroundColor(Color(white: 0.5)).padding(.top, 2)
+    }
+
+    private func plain(icon: String, _ name: String, _ count: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).font(.system(size: 13)).foregroundColor(Color(white: 0.6)).frame(width: 26)
+            Text(name).font(.system(size: 14)).foregroundColor(.white).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Text(count).font(.system(size: 14, weight: .semibold, design: .rounded)).foregroundColor(.white)
         }
     }
 
@@ -319,6 +393,15 @@ struct PeopleHeardCard: View {
     var onAsk: ((HeardPerson) -> Void)? = nil
     /// Where it cannot be asked (a day holds several recordings, and "A" need not be the same person in each)
     var askElsewhere = false
+    /// The observed person, to say so when none of the voices was theirs
+    var subjectName: String? = nil
+
+    static func isSubject(_ person: HeardPerson) -> Bool { person.key == "subject" || person.relation == "観察対象" }
+
+    /// Only from people as the analysis kept them: names counted from an old recording's segments do not tell.
+    static func lacksSubject(_ people: [HeardPerson]) -> Bool {
+        people.contains { $0.listed != nil } && !people.contains(where: isSubject)
+    }
 
     static func isUnnamed(_ person: HeardPerson) -> Bool {
         person.listed == false && person.key != "unknown" && (person.segments ?? 0) > 0
@@ -337,6 +420,18 @@ struct PeopleHeardCard: View {
                     }
                     InfoButton(text: "分析が録音の中に聞き分けた人です。登録されていない人は、声から「大人の男性A」「女の子B」のように分けています。声で聞き分けているので、間違っていることもあります。回数は、その人の声が出てきた区切りの数です。")
                 }
+                if let subjectName, Self.lacksSubject(people) {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "person.slash.fill").font(.system(size: 14)).foregroundColor(.accentCoral).frame(width: 20)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(subjectName.isEmpty ? "分析対象" : "\(subjectName)（分析対象）")
+                                .font(.system(size: 14, weight: .medium)).foregroundColor(.white)
+                            Text("分析対象の声は検出されませんでした")
+                                .font(.system(size: 12)).foregroundColor(Color(white: 0.6))
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
                 ForEach(people) { person in
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: person.listed == false ? "person.fill.questionmark" : "person.fill")
@@ -349,7 +444,7 @@ struct PeopleHeardCard: View {
                                     .font(.system(size: 14, weight: .medium))
                                     .foregroundColor(.white)
                                 if let relation = person.relation, !relation.isEmpty, relation != person.name {
-                                    Text(relation).font(.system(size: 12)).foregroundColor(Color(white: 0.55))
+                                    Text(relation == "観察対象" ? "分析対象" : relation).font(.system(size: 12)).foregroundColor(Color(white: 0.55))
                                 }
                             }
                             if let voice = person.voice, !voice.isEmpty {
