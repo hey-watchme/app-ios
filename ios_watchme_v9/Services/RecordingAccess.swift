@@ -17,7 +17,9 @@ enum RecordingAccess: Equatable {
     static func resolve(signedIn: Bool, canWrite: Bool, account: String?, loadedFor: String?,
                         selected: String?, subjects: [SubjectEntry]?) -> Self {
         guard signedIn else { return .signUp }
-        guard canWrite, let account, !account.isEmpty, account == loadedFor, let subjects else {
+        // The same id comes in capitals from the login and in small letters from the profile
+        guard canWrite, let account, !account.isEmpty, account.lowercased() == loadedFor?.lowercased(),
+              let subjects else {
             return .denied("会員情報と分析対象を確認できません。もう一度お試しください")
         }
         let entry = subjects.first { $0.subjectId == selected }

@@ -39,6 +39,12 @@ struct RecordingAccessTests {
         }
     }
 
+    /// Naming a subject reloads the list with the login's id (capitals); recording must stay possible.
+    @Test func theSameAccountInCapitalsIsTheSameAccount() {
+        let loaded = access("a", [entry("a")], account: "ab-12", loadedFor: "AB-12")
+        #expect(loaded == .allowed(RecordingTarget(account: "ab-12", subjectId: "a")))
+    }
+
     @Test func pendingRequestCannotFollowSelectionOrAccountChanges() {
         let entries = [entry("a"), entry("b"), entry(sample, demo: true)]
         let request = access("b", entries)
