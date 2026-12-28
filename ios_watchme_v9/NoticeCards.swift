@@ -141,6 +141,8 @@ private enum Look {
 }
 
 private struct WelcomeCardContent: View {
+    @State private var showingExamples = false
+
     private let scenes = [
         ("fork.knife", "家族が集まる夕食"),
         ("book", "お子さんの宿題を見る時間"),
@@ -158,11 +160,32 @@ private struct WelcomeCardContent: View {
                 Text("WatchMe へ\nようこそ")
                     .font(.system(size: 34, weight: .black))
                     .fixedSize(horizontal: false, vertical: true)
-                Text("ご登録ありがとうございます。\nWatchMe は、毎日の会話を録音して、コミュニケーションの課題や変化を見えるかたちにするアプリです。")
-                    .font(.system(size: 15))
-                    .lineSpacing(5)
+                Text("ご登録ありがとうございます。")
+                    .font(.subheadline)
+                Text("通院や学校での相談に。パートナーとの会話を振り返りたいときに。")
+                    .font(.body)
+                    .lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    showingExamples = true
+                } label: {
+                    Label("3つの活用例を読む", systemImage: "book")
+                        .font(.headline)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: 44, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Look.greenDark)
+                .sheet(isPresented: $showingExamples) {
+                    WelcomeExamples()
+                }
             }
+
+            Text("WatchMe は、毎日の会話を録音して、コミュニケーションの課題や変化を見えるかたちにするアプリです。")
+                .font(.system(size: 15))
+                .lineSpacing(5)
+                .fixedSize(horizontal: false, vertical: true)
 
             section("こんな時間におすすめ") {
                 VStack(spacing: 0) {
@@ -224,6 +247,49 @@ private struct WelcomeCardContent: View {
                 .accessibilityAddTraits(.isHeader)
             content()
         }
+    }
+}
+
+/// Local reading only. Dismissing this sheet never closes or marks the parent notice.
+private struct WelcomeExamples: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    example("開発者の体験をもとに", "家庭の様子を診察で伝える",
+                            "診察室で「家ではどうですか」と聞かれても、とっさに思い出せないことがあります。家庭での会話を月次レポートにまとめ、PDFで診察に持参すると、気になった日のやりとりを見ながら医師に相談できます。")
+                    Divider()
+                    example("想定例", "宿題中の声かけを先生に相談する",
+                            "宿題が進まず、つい「早くして」と繰り返してしまう。そんな日のやりとりを振り返り、先生や相談窓口で「どんな声かけなら取りかかりやすいでしょうか」と相談します。")
+                    Divider()
+                    example("想定例", "夕食の会話を二人で振り返る",
+                            "二人が録音に同意したうえで、夕食時の会話を記録します。「もう終わった？」と何気なく聞いた言葉が、相手には催促に聞こえた。そんな言い方と受け取り方のずれに気づいたら、次はどう伝えるかを一緒に考えます。")
+                }
+                .padding(24)
+                .foregroundStyle(Look.ink)
+            }
+            .navigationTitle("3つの活用例")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("戻る") { dismiss() }
+                }
+            }
+        }
+        .tint(Look.greenDark)
+        .preferredColorScheme(.light)
+        .presentationDragIndicator(.visible)
+    }
+
+    private func example(_ source: String, _ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(source).font(.caption.bold()).foregroundStyle(Look.greenDark)
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            Text(detail).font(.body).lineSpacing(4)
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
