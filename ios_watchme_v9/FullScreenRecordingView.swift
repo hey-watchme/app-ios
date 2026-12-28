@@ -166,15 +166,17 @@ struct RecordingScreenLayout: View {
     let onClearError: () -> Void
     let onRetryQuota: () -> Void
 
+    /// One left and right edge for the credit, the meter and the two buttons
+    private static let side: CGFloat = 24
+
     var body: some View {
         ZStack {
             AudioBarVisualizerView(audioLevel: audioLevel)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, Self.side)
 
             VStack(spacing: 14) {
-                // Clear of the close button at the right, and of the same width at the left
                 RecordingQuotaNote(state: state, retry: onRetryQuota)
-                    .padding(.horizontal, 72)
+                    .padding(.horizontal, Self.side)
                 if state.showError, let message = state.errorMessage {
                     ErrorMessageView(message: message, onClose: onClearError)
                 } else if state.isInterrupted {
@@ -187,7 +189,7 @@ struct RecordingScreenLayout: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.top, 16)
+            .padding(.top, 68)   // below the close button
 
             VStack(spacing: 20) {
                 Spacer(minLength: 0)
@@ -245,7 +247,7 @@ struct RecordingScreenLayout: View {
                 source("カメラロール", action: onCameraRoll)
                 source("ファイル", action: onFile)
             }
-            .padding(.horizontal, 24)
+            .padding(.horizontal, Self.side)
         }
     }
 
@@ -459,7 +461,7 @@ struct ErrorMessageView: View {
         .padding()
         .background(
             RoundedRectangle(cornerRadius: 12)
-                .fill(Color.black.opacity(0.4))
+                .fill(Color.black.opacity(0.72))   // on a small screen it lies over the meter
         )
         .padding(.horizontal, 24)
     }
