@@ -42,9 +42,12 @@ final class AudioKeepStore: ObservableObject {
 
     private let network = NetworkManager()
 
-    /// After sign-in: ask once when the user has never decided. Guests are skipped.
+    /// After sign-in: ask when the user has never decided. Called once the member's profile is there, and
+    /// cancelled when the account changes, so an answer about one account never shows for another.
     func syncAfterSignIn(isAnonymous: Bool) async {
-        guard !isAnonymous, let current = try? await network.fetchAudioKeep() else { return }
+        state = nil
+        showPrompt = false
+        guard !isAnonymous, let current = try? await network.fetchAudioKeep(), !Task.isCancelled else { return }
         state = current
         showPrompt = !current.decided
     }
@@ -53,6 +56,11 @@ final class AudioKeepStore: ObservableObject {
         if let current = try? await network.fetchAudioKeep() {
             state = current
         }
+    }
+
+    /// Close the question without an answer; nothing is recorded and it is asked again at the next start.
+    func postpone() {
+        showPrompt = false
     }
 
     func set(_ keep: Bool) async throws {
@@ -121,6 +129,16 @@ struct AudioKeepPromptView: View {
                         .buttonStyle(.bordered)
                     }
                     .disabled(isSaving)
+
+                    // Only when saving fails: the question must never be a dead end
+                    if errorMessage != nil {
+                        Button("あとで決める") { store.postpone() }
+                            .frame(maxWidth: .infinity)
+                            .disabled(isSaving)
+                        Text("決めるまでは、残さない場合と同じく、音声は録音から3日で削除されます。次にアプリを開いたときに、もう一度おたずねします。")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
                 }
                 .padding(24)
             }
@@ -135,6 +153,8 @@ struct AudioKeepPromptView: View {
         defer { isSaving = false }
         do {
             try await store.set(keep)
+        } catch let error as SignInRequiredError {
+            errorMessage = "\(error.localizedDescription)「あとで決める」で閉じてから、マイページでログアウトできます。"
         } catch {
             errorMessage = "保存できませんでした。通信状況を確かめて、もう一度お試しください。"
         }

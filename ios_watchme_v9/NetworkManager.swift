@@ -691,6 +691,17 @@ class NetworkManager: ObservableObject {
                                      path: "/subjects/\(subjectId.lowercased())/members/\(userId.lowercased())")
     }
 
+    /// POST /account/register: finish making the signed-in login a member. Safe to repeat. Returns whether it
+    /// is one; throws SignInRequiredError when it may not be made one.
+    func registerMember(mode: MemberRegistration.Mode, name: String?) async throws -> Bool {
+        struct Answer: Decodable { let registered: Bool }
+        var body = ["mode": mode.rawValue]
+        if let name, !name.isEmpty { body["name"] = name }
+        let data = try await accountRequest(method: "POST", path: "/account/register",
+                                            body: try JSONSerialization.data(withJSONObject: body))
+        return try JSONDecoder().decode(Answer.self, from: data).registered
+    }
+
     func fetchRecordingQuota() async throws -> RecordingQuota {
         let data = try await accountRequest(method: "GET", path: "/account/quota")
         return try JSONDecoder().decode(RecordingQuota.self, from: data)
@@ -752,7 +763,9 @@ class NetworkManager: ObservableObject {
         // never look like success.
         let isJSON = (http.value(forHTTPHeaderField: "Content-Type") ?? "").contains("application/json")
         guard http.statusCode == 200, isJSON else {
-            let detail = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["detail"] as? String
+            let answer = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            if http.statusCode == 409, answer?["code"] as? String == "sign_in_required" { throw SignInRequiredError() }
+            let detail = answer?["detail"] as? String
             let message: String
             switch http.statusCode {
             case 401: message = "ログインし直してからもう一度お試しください"

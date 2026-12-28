@@ -81,11 +81,8 @@ struct FullScreenRecordingView: View {
                         .foregroundColor(.white)
                 }
 
-                if let quota = store.state.quota, !quota.isUnlimited {
-                    Text(quota.summary)
-                        .font(.footnote)
-                        .foregroundColor(quota.isUsedUp ? .accentCoral : .white.opacity(0.6))
-                        .multilineTextAlignment(.center)
+                if !userAccountManager.requireWritePermission() {
+                    RecordingQuotaNote(state: store.state) { Task { await store.refreshQuota() } }
                         .padding(.horizontal, 24)
                         .padding(.top, 8)
                 }
@@ -262,7 +259,7 @@ struct FullScreenRecordingView: View {
 
     /// While recording, only "sending" now and then: the 5-minute pieces are the machine's business.
     private var sessionProgressText: String {
-        let limit = "\(store.sessionLimitMinutes)分で自動的に終了します"
+        let limit = store.sessionLimitText
         guard let sessionId = store.state.currentSessionId else { return limit }
         let sending = store.state.pending.contains { $0.sessionId == sessionId }
         return sending ? "録音データを送信中・\(limit)" : limit
@@ -276,6 +273,41 @@ struct FullScreenRecordingView: View {
 }
 
 // MARK: - Subviews
+
+/// The account's recording time under the visualizer: what was given, what is left, and apart from it how
+/// long one recording may be. While recording only the balance at the start stays.
+struct RecordingQuotaNote: View {
+    let state: RecordingState
+    let retry: () -> Void
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if let quota = state.quota {
+                if !state.isRecording, let note = quota.grantNote {
+                    Text(note)
+                }
+                if quota.limitSeconds != 0 {
+                    Text(state.isRecording ? "録音開始時点：\(quota.summary)" : quota.summary)
+                        .fontWeight(.semibold)
+                        .foregroundColor(quota.isUsedUp ? .accentCoral : .white)
+                }
+                if !state.isRecording, !quota.isUsedUp {
+                    Text("1回の録音は最大\(RecordingLimits.maxMinutes)分です")
+                }
+            } else if state.quotaIsLoading {
+                Text("録音の残り時間を確認しています…")
+            } else if !state.isRecording {
+                Text("録音の残り時間を確認できませんでした")
+                Button("もう一度確認する", action: retry)
+                    .fontWeight(.semibold)
+                    .underline()
+            }
+        }
+        .font(.footnote)
+        .foregroundColor(.white.opacity(0.85))
+        .multilineTextAlignment(.center)
+    }
+}
 
 /// 端末に残っている（サーバーがまだ受け取っていない）録音の一覧と、まとめて再送するボタン
 struct PendingRecordingsPanel: View {

@@ -10,6 +10,16 @@ import PhotosUI
 
 // MARK: - ユーザー情報ビュー
 struct UserInfoView: View {
+    /// Where this copy came from. The development build is an app of its own (WatchMe Dev, com.watchme.watchme.dev);
+    /// TestFlight and the App Store share one, and only the receipt tells them apart.
+    static var distribution: String {
+        #if DEBUG
+        return "開発版"
+        #else
+        return Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt" ? "TestFlight 版" : "ストア版"
+        #endif
+    }
+
     /// "1.0 (10) · 12/16 1:30 ビルド": the version, the build number, and when this binary was built.
     static var appVersion: String {
         let info = Bundle.main.infoDictionary
@@ -30,22 +40,14 @@ struct UserInfoView: View {
     @EnvironmentObject var dataManager: SupabaseDataManager
     @State private var showAccountSettings = false  // アカウント設定画面
     @State private var showSignUpPrompt = false  // sample mode: sign-up sheet
-    @State private var quota: RecordingQuota?
-    @State private var loadingQuota = true
-    @State private var quotaAttempt = 0
+    @EnvironmentObject var recordingStore: RecordingStore
     @EnvironmentObject var subjectManager: SubjectManager
     @Environment(\.dismiss) private var dismiss
     
     var body: some View {
         ZStack {
             Color.darkBase.ignoresSafeArea()
-                .task(id: quotaAttempt) {
-                    loadingQuota = true
-                    let result = await RecordingQuota.fetch()
-                    guard !Task.isCancelled else { return }
-                    quota = result
-                    loadingQuota = false
-                }
+                .task { await recordingStore.refreshQuota() }
             
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 0) {
@@ -206,20 +208,20 @@ struct UserInfoView: View {
                         }
                     }
 
-                    // This month's recording time and the plan (signed-in users)
+                    // The recording time and the plan (signed-in users)
                     if userAccountManager.currentUser != nil {
                         InfoListSection(title: "ご利用状況") {
-                            if let quota {
+                            if let quota = recordingStore.state.quota {
                                 InfoListRow(label: "プラン", value: quota.planLabel)
                                 RecordingUsageMeter(quota: quota)
                                 if quota.renews {
                                     InfoListRow(label: "次回更新日", value: quota.renewsOn)
                                 }
-                            } else if loadingQuota {
+                            } else if recordingStore.state.quotaIsLoading {
                                 InfoListRow(label: "録音時間", value: "読み込み中…", valueColor: Color(white: 0.56))
                             } else {
                                 InfoListRow(label: "録音時間", value: "残り時間を取得できませんでした")
-                                Button("残り時間を再確認") { quotaAttempt += 1 }
+                                Button("残り時間を再確認") { Task { await recordingStore.refreshQuota() } }
                                     .padding(.vertical, 12)
                             }
                             InfoListRow(label: "1 回の録音の上限", value: "\(RecordingLimits.maxMinutes)分", showDivider: false)
@@ -229,6 +231,7 @@ struct UserInfoView: View {
                     // Which build this is: the version and when the app was built, so an old build on a phone can be
                     // told from a new one (2026-12-16: a build installed from Xcode has no TestFlight dot)
                     InfoListSection(title: "このアプリ") {
+                        InfoListRow(label: "種類", value: Self.distribution)
                         InfoListRow(label: "バージョン", value: Self.appVersion, showDivider: false)
                     }
 
@@ -334,7 +337,7 @@ private func formatDate(_ dateString: String) -> String {
 
 // MARK: - Recording time meter
 
-/// This month's recording time as a 0-100% meter that fills as it is used.
+/// The recording time as a 0-100% meter that fills as it is used.
 private struct RecordingUsageMeter: View {
     let quota: RecordingQuota
 
@@ -374,9 +377,15 @@ private struct RecordingUsageMeter: View {
                     }
                 }
                 .frame(height: 8)
-                Text("\(RecordingQuota.duration(quota.usedSeconds)) / \(RecordingQuota.duration(quota.limitSeconds ?? 0))（残り\(RecordingQuota.duration(quota.remainingSeconds ?? 0))）")
+                Text(quota.isFree ? quota.summary
+                     : "\(RecordingQuota.duration(quota.usedSeconds)) / \(RecordingQuota.duration(quota.limitSeconds ?? 0))（残り\(RecordingQuota.duration(quota.remainingSeconds ?? 0))）")
                     .font(.caption)
-                    .foregroundColor(Color(white: 0.56))
+                    .foregroundColor(.white)
+                if let note = quota.grantNote {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundColor(Color(white: 0.56))
+                }
             }
         }
         .padding(.horizontal, 16)

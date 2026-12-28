@@ -161,6 +161,16 @@ class PushNotificationManager: ObservableObject {
 /// "we will tell you when the analysis is done" means something. It is not asked at sign-in.
 /// The device token itself is registered at launch (AppDelegate) and needs no permission.
 enum PushPermission {
+    /// Which of Apple's push services this build's token belongs to; saved with the token, always.
+    /// The development build (WatchMe Dev) uses the sandbox, TestFlight and the App Store the real one.
+    static var environment: String {
+        #if DEBUG
+        "sandbox"
+        #else
+        "production"
+        #endif
+    }
+
     static func askIfNotAsked() {
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in

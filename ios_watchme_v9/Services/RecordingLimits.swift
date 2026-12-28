@@ -94,19 +94,39 @@ struct RecordingQuota: Decodable, Equatable {
         return f.string(from: date)
     }
 
+    /// Hours and minutes, for the hours of a monthly plan.
     static func duration(_ seconds: Double) -> String {
+        if seconds > 0, seconds < 60 { return "1分未満" }
         let minutes = Int((seconds / 60).rounded(.down))
         let h = minutes / 60, m = minutes % 60
         if h == 0 { return "\(m)分" }
         return m == 0 ? "\(h)時間" : "\(h)時間\(m)分"
     }
 
-    /// One line for the recording screen.
+    /// Minutes and seconds, so that what is left and what is used add up: 30分, 14分30秒, 45秒.
+    static func exact(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded(.down)))
+        let m = total / 60, s = total % 60
+        if s == 0 { return "\(m)分" }
+        return m == 0 ? "\(s)秒" : "\(m)分\(s)秒"
+    }
+
+    var isFree: Bool { plan == "free" }
+
+    /// What the free time is, said before the first recording: the total given at sign-up, never more.
+    var grantNote: String? {
+        guard isFree, let limit = limitSeconds else { return nil }
+        if limit == 0 { return "ご登録時は無料録音枠の付与を休止していたため、無料で録音できる時間はありません。" }
+        return "無料で録音できるのは登録時の合計\(Self.exact(limit))です。毎月の追加はありません。"
+    }
+
+    /// Where the account stands, in one line.
     var summary: String {
-        guard let remaining = remainingSeconds, let limit = limitSeconds else { return "" }
-        if limit == 0 { return "登録時の無料録音枠はありません" }
+        guard let remaining = remainingSeconds, let limit = limitSeconds else { return "録音時間の上限はありません" }
+        if limit == 0 { return "残り0分／合計0分" }
         if !renews {
-            return "無料の録音 残り\(Self.duration(remaining)) / \(Self.duration(limit))"
+            // A recording under way when the time ran out may have gone a little over: show the total as used
+            return "残り\(Self.exact(remaining))／合計\(Self.exact(limit))（\(Self.exact(limit - remaining))使用済み）"
         }
         return "今月の録音 残り\(Self.duration(remaining)) / \(Self.duration(limit))（次回更新日 \(renewsOn)）"
     }
@@ -116,14 +136,17 @@ struct RecordingQuota: Decodable, Equatable {
             return "ご登録時は無料録音枠の付与を休止していました。サンプルとこれまでの記録は引き続きご覧いただけます。"
         }
         if !renews {
-            return "無料の録音時間（\(Self.duration(limitSeconds ?? 0))）を使い切りました。これまでの記録は、いつでもご覧いただけます"
+            return "無料の録音時間（登録時の合計\(Self.exact(limitSeconds ?? 0))）を使い切りました。毎月の追加はありません。これまでの記録は、いつでもご覧いただけます"
         }
         return "今月の録音時間（\(Self.duration(limitSeconds ?? 0))）を使い切りました。次回更新日（\(renewsOn)）から再び録音できます"
     }
 
     static func fetch() async -> RecordingQuota? {
         do {
-            return try await NetworkManager().fetchRecordingQuota()
+            let quota = try await NetworkManager().fetchRecordingQuota()
+            // Free time always has numbers; without them it must not read as "no limit"
+            guard !quota.isFree || (quota.limitSeconds != nil && quota.remainingSeconds != nil) else { return nil }
+            return quota
         } catch {
             print("⚠️ RecordingQuota: could not read: \(error)")
             return nil

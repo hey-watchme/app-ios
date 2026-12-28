@@ -84,6 +84,8 @@ class UserAccountManager: ObservableObject {
     @Published var signUpSuccess: Bool = false
     @Published var isLoading: Bool = false
     @Published var isCheckingAuthStatus: Bool = true  // 認証状態確認中フラグ
+    /// A session was found but it could not be read whether it belongs to a member; the logo screen offers a retry.
+    @Published private(set) var restoreStalled = false
     @Published var guestId: String? = nil  // ゲストID（分析用、必須ではない）
     /// Set when a signed-out visitor tries something that needs an account; the main view shows the sign-up sheet.
     @Published var signUpPrompt: SignUpPrompt? = nil
@@ -163,6 +165,7 @@ class UserAccountManager: ObservableObject {
 
             print("⏱️ [AUTH-CHECK] Task開始: \(Date().timeIntervalSince(checkStartTime))秒")
 
+            let attempt = await self.beginAuthAttempt()
             let loadStart = Date()
             let savedUser = await Task { @MainActor in
                 self.loadUserFromDefaults()
@@ -176,23 +179,7 @@ class UserAccountManager: ObservableObject {
                     // まだ2時間以上有効 → リフレッシュ不要
                     print("✅ [Phase 2-A] トークンは有効（有効期限: \(expiresAt)）- リフレッシュスキップ")
 
-                    await MainActor.run {
-                        self.currentUser = savedUser
-                        self.isAuthenticated = true
-                        self.authState = .authenticated(userId: savedUser.id)
-                    }
-
-                    // トークンリフレッシュタイマーを開始（メインスレッドで実行）
-                    await MainActor.run {
-                        self.startTokenRefreshTimer()
-                    }
-
-                    // 統一初期化フローを実行
-                    await self.initializeAuthenticatedUser(authUserId: savedUser.id)
-
-                    await MainActor.run {
-                        self.isCheckingAuthStatus = false
-                    }
+                    await self.finishRestore(savedUser, attempt: attempt)
                     return
                 }
 
@@ -211,68 +198,20 @@ class UserAccountManager: ObservableObject {
                     return
                 }
 
-                // 保存されたトークンでセッションを復元
-                do {
-                    // まずリフレッシュトークンでトークンを更新してみる
-                    let success = await self.refreshTokenWithRetry(refreshToken: refreshToken, maxRetries: 1)  // 📊 Phase 2-A: 2回→1回に削減
-
-                    if !success {
-                        // リフレッシュ失敗時は保存されたトークンで復元を試みる
-                        _ = try await supabase.auth.setSession(
-                            accessToken: savedUser.accessToken,
-                            refreshToken: refreshToken
-                        )
-
-                        await MainActor.run {
-                            self.currentUser = savedUser
-                            self.isAuthenticated = true
-                            self.authState = .authenticated(userId: savedUser.id)
-                        }
-                    }
-                    // refreshTokenWithRetryが成功した場合は、その中で既にcurrentUserとisAuthenticatedが設定済み
-
-                    let isAuthenticated = await MainActor.run { self.isAuthenticated }
-                    if isAuthenticated {
-                        print("✅ 保存された認証状態を復元: \(savedUser.email)")
-                        print("🔄 認証状態復元: authState = authenticated")
-                        print("🔑 セッショントークンも復元しました")
-
-                        // トークンリフレッシュタイマーを開始
-                        await MainActor.run {
-                            self.startTokenRefreshTimer()
-                        }
-
-                        // 統一初期化フローを実行
-                        let userId = await MainActor.run { self.currentUser?.id ?? savedUser.id }
-                        await self.initializeAuthenticatedUser(authUserId: userId)
-                    }
-
+                // まずリフレッシュし、だめなら保存されたトークンで復元を試みる
+                if let refreshed = await self.refreshSession(profile: savedUser.profile) {
+                    await self.finishRestore(refreshed, attempt: attempt)
+                } else if (try? await supabase.auth.setSession(accessToken: savedUser.accessToken,
+                                                               refreshToken: refreshToken)) != nil {
+                    await self.finishRestore(savedUser, attempt: attempt)
+                } else if let refreshed = await self.refreshSession(profile: savedUser.profile) {
+                    await self.finishRestore(refreshed, attempt: attempt)
+                } else if await self.isCurrent(attempt) {
+                    print("⚠️ 再ログインが必要です - ゲストモードに移行")
+                    await self.clearLocalAuthData()
                     await MainActor.run {
-                        self.isCheckingAuthStatus = false  // 認証確認完了
-                    }
-
-                } catch {
-                    print("❌ セッション復元エラー: \(error)")
-                    print("🔄 リフレッシュトークンでの再試行を開始...")
-
-                    // エラー時はリフレッシュトークンで再試行
-                    if let refreshToken = savedUser.refreshToken {
-                        let success = await self.refreshTokenWithRetry(refreshToken: refreshToken, maxRetries: 1)  // 📊 Phase 2-A: 2回→1回に削減
-                        if !success {
-                            print("⚠️ 再ログインが必要です - ゲストモードに移行")
-                            await self.clearLocalAuthData()
-                            await MainActor.run {
-                                self.initializeGuestMode()
-                            }
-                        }
-                    } else {
-                        await self.clearLocalAuthData()
-                        await MainActor.run {
-                            self.initializeGuestMode()
-                        }
-                    }
-                    await MainActor.run {
-                        self.isCheckingAuthStatus = false  // 認証確認完了
+                        self.initializeGuestMode()
+                        self.isCheckingAuthStatus = false
                     }
                 }
             } else {
@@ -290,6 +229,138 @@ class UserAccountManager: ObservableObject {
                 print("⏱️ [AUTH-CHECK] 認証チェック完了（ゲスト）: \(Date().timeIntervalSince(checkStartTime))秒")
             }
         }
+    }
+
+    // MARK: - Becoming signed in
+
+    /// Counts sign-ins and restores, so that one overtaken by a newer one changes nothing.
+    private var authAttempt = 0
+
+    @MainActor
+    private func beginAuthAttempt() -> Int {
+        authAttempt += 1
+        return authAttempt
+    }
+
+    private let registration = MemberRegistration(
+        fetchProfile: { userId in
+            let profiles: [UserProfile] = try await supabase
+                .from("users").select().eq("user_id", value: userId).limit(1).execute().value
+            return profiles.first
+        },
+        register: { mode, name in try await NetworkManager().registerMember(mode: mode, name: name) }
+    )
+
+    /// Show the app as signed in. Only ever called with the member's profile.
+    @MainActor
+    private func publish(_ user: SupabaseUser) {
+        currentUser = user
+        isAuthenticated = true
+        authState = .authenticated(userId: user.id)
+        saveUserToDefaults(user)
+        restoreStalled = false
+        startTokenRefreshTimer()
+    }
+
+    /// A session found on the phone. A member whose profile is saved here starts at once, also without a
+    /// connection; otherwise nothing opens until the server has said whether this login is a member.
+    private func finishRestore(_ user: SupabaseUser, attempt: Int) async {
+        guard await isCurrent(attempt) else { return }
+        if user.profile != nil {
+            await publish(user)
+            await initializeAuthenticatedUser(authUserId: user.id, profileIsFresh: false)
+            await MainActor.run { self.isCheckingAuthStatus = false }
+            return
+        }
+        // Anonymous logins from before sample mode are not members; they go to the sample without a word
+        var state = MemberState.signInRequired
+        let wasAnonymous = user.email.isEmpty || user.email.lowercased() == "anonymous"
+        if !wasAnonymous { state = await registration.resolve(userId: user.id, mode: .restore) }
+        guard await isCurrent(attempt) else { return }
+        switch state {
+        case .member(let profile):
+            var member = user
+            member.profile = profile
+            await publish(member)
+            await initializeAuthenticatedUser(authUserId: user.id, profileIsFresh: true)
+            await MainActor.run { self.isCheckingAuthStatus = false }
+        case .signInRequired:
+            await requireSignInAgain(silently: wasAnonymous)
+        case .unavailable:
+            await MainActor.run { self.restoreStalled = true }
+        }
+    }
+
+    /// The button on the logo screen after a restore that could not be finished.
+    @MainActor
+    func retryRestore() {
+        restoreStalled = false
+        checkAuthStatus()
+    }
+
+    /// Leave the stalled restore: sign out and start from the opening screen.
+    @MainActor
+    func abandonRestore() {
+        Task {
+            await requireSignInAgain(silently: true)
+        }
+    }
+
+    @MainActor
+    private func isCurrent(_ attempt: Int) -> Bool { attempt == authAttempt }
+
+    private func requireSignInAgain(silently: Bool = false) async {
+        _ = await beginAuthAttempt()
+        try? await supabase.auth.signOut(scope: .local)
+        await clearLocalAuthData()
+        await MainActor.run {
+            self.initializeGuestMode()
+            self.restoreStalled = false
+            self.isCheckingAuthStatus = false
+            self.authError = silently ? nil : SignInRequiredError().errorDescription
+        }
+    }
+
+    /// The person has just signed in: make sure they are a member, then open the app. When that cannot be
+    /// done they stay signed out with the reason, and signing in again repeats it safely.
+    private func finishSignIn(_ session: Session, email: String, attempt: Int, name: String? = nil,
+                              provider: String? = nil, avatarUrl: String? = nil) async {
+        var user = SupabaseUser(
+            id: session.user.id.uuidString,
+            email: email,
+            accessToken: session.accessToken,
+            refreshToken: session.refreshToken,
+            profile: nil,
+            expiresAt: Date().addingTimeInterval(3600)
+        )
+        let state = await registration.resolve(userId: user.id, mode: .signIn, name: name)
+        guard await isCurrent(attempt) else { return }
+        guard case .member(let profile) = state else {
+            try? await supabase.auth.signOut(scope: .local)
+            clearSupabaseSessionFromKeychain()
+            await MainActor.run {
+                self.isLoading = false
+                self.isCheckingAuthStatus = false
+                if case .signInRequired = state {
+                    self.authError = "このログインでは会員登録を完了できませんでした。別の方法でログインするか、お問い合わせください。"
+                } else {
+                    self.authError = "会員情報を準備できませんでした。通信状況を確かめて、もう一度ログインしてください。"
+                }
+            }
+            return
+        }
+        user.profile = await updateProfileFromProvider(profile, email: email, provider: provider, avatarUrl: avatarUrl)
+        let member = user
+        guard await isCurrent(attempt) else { return }
+        await MainActor.run {
+            UserDefaults.standard.removeObject(forKey: "guest_id")
+            self.guestId = nil
+            self.subjectManager.resetState()
+            self.publish(member)
+            self.isCheckingAuthStatus = false
+            self.isLoading = false
+        }
+        await initializeAuthenticatedUser(authUserId: member.id, profileIsFresh: true)
     }
 
     // MARK: - Sample mode (not signed in)
@@ -388,7 +459,8 @@ class UserAccountManager: ObservableObject {
     }
 
     // 内部用の async ログイン処理
-    private func performSignIn(email: String, password: String) async {
+    private func performSignIn(email: String, password: String, displayName: String? = nil) async {
+        let attempt = await beginAuthAttempt()
         await MainActor.run {
             isLoading = true
             authError = nil
@@ -403,49 +475,8 @@ class UserAccountManager: ObservableObject {
                 password: password
             )
 
-            print("✅ ログイン成功: \(email)")
-            print("📡 認証レスポンス取得完了")
-
-            // 📊 Phase 2-A: 有効期限を計算（1時間後）
-            let expiresAt = Date().addingTimeInterval(3600)
-
-            // 認証情報を保存
-            let user = SupabaseUser(
-                id: session.user.id.uuidString,
-                email: session.user.email ?? email,
-                accessToken: session.accessToken,
-                refreshToken: session.refreshToken,
-                profile: nil,
-                expiresAt: expiresAt  // 📊 Phase 2-A: 有効期限を設定
-            )
-
-            await MainActor.run {
-                self.currentUser = user
-                self.isAuthenticated = true
-
-                // ✅ 権限ベース設計: 閲覧専用 → 全権限モードへアップグレード
-                self.authState = .authenticated(userId: user.id)
-                self.saveUserToDefaults(user)
-
-                print("🔄 認証状態を更新: authState = authenticated")
-                print("✅ Read-Only Mode → Full Access Mode へアップグレード")
-
-                // ゲストIDをクリア（もう不要）
-                UserDefaults.standard.removeObject(forKey: "guest_id")
-                self.guestId = nil
-
-                // ✅ SubjectManagerの状態を明示的にリセット
-                self.subjectManager.resetState()
-                print("🔄 SubjectManager状態リセット完了")
-
-                // トークンリフレッシュタイマーを開始
-                self.startTokenRefreshTimer()
-
-                self.isLoading = false
-            }
-
-            // 統一初期化フローを実行
-            await self.initializeAuthenticatedUser(authUserId: user.id)
+            print("✅ ログイン成功")
+            await finishSignIn(session, email: session.user.email ?? email, attempt: attempt, name: displayName)
 
         } catch {
             await MainActor.run {
@@ -492,7 +523,7 @@ class UserAccountManager: ObservableObject {
 
     // Handle OAuth callback from browser
     func handleOAuthCallback(url: URL) async {
-        print("🔗 OAuth callback受信: \(url)")
+        print("🔗 OAuth callback受信")
 
         await MainActor.run {
             self.isLoading = true
@@ -527,6 +558,8 @@ class UserAccountManager: ObservableObject {
         }
 
         print("✅ トークン抽出成功")
+        // From here a restore still under way gives way to this sign-in
+        let attempt = await beginAuthAttempt()
 
         do {
             // Set session with tokens
@@ -544,41 +577,14 @@ class UserAccountManager: ObservableObject {
             } else if case let .string(avatarUrlValue) = session.user.userMetadata["avatar_url"] {
                 googleAvatarUrl = avatarUrlValue
             }
-            print("🖼️ Google avatar URL: \(googleAvatarUrl ?? "none")")
-
-            let expiresAt = Date().addingTimeInterval(3600)
-
-            let user = SupabaseUser(
-                id: session.user.id.uuidString,
-                email: session.user.email ?? "",
-                accessToken: session.accessToken,
-                refreshToken: session.refreshToken,
-                profile: nil,
-                expiresAt: expiresAt
-            )
-
-            await MainActor.run {
-                self.currentUser = user
-                self.isAuthenticated = true
-                self.authState = .authenticated(userId: user.id)
-                self.saveUserToDefaults(user)
-                self.isLoading = false
-            }
-
-            print("🔄 認証状態を更新: authState = authenticated (Google)")
-
-            // Create or update profile in public.users
-            await createOrUpdateUserProfile(userId: user.id, email: user.email, avatarUrl: googleAvatarUrl)
-
-            // Start token refresh timer
-            startTokenRefreshTimer()
-
-            // Initialize authenticated user flow
-            await initializeAuthenticatedUser(authUserId: user.id)
+            await finishSignIn(session, email: session.user.email ?? "", attempt: attempt,
+                               provider: "google", avatarUrl: googleAvatarUrl)
 
         } catch {
+            guard await isCurrent(attempt) else { return }
             await MainActor.run {
                 self.isLoading = false
+                self.isCheckingAuthStatus = false
                 self.authError = "認証の完了に失敗しました: \(error.localizedDescription)"
                 print("❌ OAuth callback処理エラー: \(error)")
             }
@@ -590,6 +596,7 @@ class UserAccountManager: ObservableObject {
     /// Apple sends the name only the first time a person authorizes the app, so it is
     /// passed in here and stored on the new profile.
     func signInWithApple(idToken: String, nonce: String, fullName: PersonNameComponents?) async {
+        let attempt = await beginAuthAttempt()
         await MainActor.run {
             isLoading = true
             authError = nil
@@ -600,33 +607,13 @@ class UserAccountManager: ObservableObject {
                 credentials: OpenIDConnectCredentials(provider: .apple, idToken: idToken, nonce: nonce)
             )
 
-            let user = SupabaseUser(
-                id: session.user.id.uuidString,
-                email: session.user.email ?? "",
-                accessToken: session.accessToken,
-                refreshToken: session.refreshToken,
-                profile: nil,
-                expiresAt: Date().addingTimeInterval(3600)
-            )
-
-            await MainActor.run {
-                self.currentUser = user
-                self.isAuthenticated = true
-                self.authState = .authenticated(userId: user.id)
-                self.saveUserToDefaults(user)
-                self.isLoading = false
-            }
-
             var displayName: String?
             if let fullName {
                 let formatted = PersonNameComponentsFormatter.localizedString(from: fullName, style: .default)
                     .trimmingCharacters(in: .whitespaces)
                 displayName = formatted.isEmpty ? nil : formatted
             }
-            await createOrUpdateUserProfile(userId: user.id, email: user.email,
-                                            provider: "apple", displayName: displayName)
-            startTokenRefreshTimer()
-            await initializeAuthenticatedUser(authUserId: user.id)
+            await finishSignIn(session, email: session.user.email ?? "", attempt: attempt, name: displayName, provider: "apple")
         } catch {
             await MainActor.run {
                 self.isLoading = false
@@ -642,103 +629,32 @@ class UserAccountManager: ObservableObject {
         isLoading = false
     }
 
-    // Create or update user profile (for OAuth users)
-    private func createOrUpdateUserProfile(userId: String, email: String, avatarUrl: String? = nil,
-                                           provider: String = "google", displayName: String? = nil) async {
+    /// What a sign-in may change on an existing profile: an old guest profile takes the login's address, and a
+    /// missing or Google-made photo is refreshed. A photo chosen in the app is kept. Never stops the sign-in.
+    private func updateProfileFromProvider(_ profile: UserProfile, email: String, provider: String?,
+                                           avatarUrl: String?) async -> UserProfile {
+        struct Changes: Encodable {
+            var email: String?
+            var auth_provider: String?
+            var avatar_url: String?
+        }
+        let currentAvatar = profile.avatarUrl ?? ""
+        let mayUseProviderPhoto = currentAvatar.isEmpty || currentAvatar.contains("googleusercontent.com")
+        var changes = Changes()
+        if profile.email == "anonymous", let provider {
+            changes = Changes(email: email, auth_provider: provider, avatar_url: avatarUrl)
+        } else if let avatarUrl, mayUseProviderPhoto, avatarUrl != currentAvatar {
+            changes.avatar_url = avatarUrl
+        } else {
+            return profile
+        }
         do {
-            // Check if profile exists
-            let existingProfiles: [UserProfile] = try await supabase
-                .from("users")
-                .select()
-                .eq("user_id", value: userId)
-                .execute()
-                .value
-
-            if existingProfiles.isEmpty {
-                // Create new profile
-                struct NewUserProfile: Encodable {
-                    let user_id: String
-                    let name: String
-                    let email: String
-                    let created_at: String
-                    let auth_provider: String
-                    let avatar_url: String?
-                }
-
-                let fallbackName = email.components(separatedBy: "@").first.flatMap { $0.isEmpty ? nil : $0 } ?? "ユーザー"
-                let name = displayName ?? fallbackName
-                let profileData = NewUserProfile(
-                    user_id: userId,
-                    name: name,
-                    email: email,
-                    created_at: ISO8601DateFormatter().string(from: Date()),
-                    auth_provider: provider,
-                    avatar_url: avatarUrl
-                )
-
-                try await supabase
-                    .from("users")
-                    .insert(profileData)
-                    .execute()
-
-                print("✅ Googleユーザープロファイル作成成功 (auth_provider: google, avatar_url: \(avatarUrl ?? "none"))")
-            } else {
-                // Update existing profile (for anonymous upgrade)
-                let existingProfile = existingProfiles.first!
-
-                // Check if this is an anonymous user being upgraded
-                if existingProfile.email == "anonymous" {
-                    struct UpdateUserProfile: Encodable {
-                        let email: String
-                        let auth_provider: String
-                        let avatar_url: String?
-                    }
-
-                    let updateData = UpdateUserProfile(
-                        email: email,
-                        auth_provider: provider,
-                        avatar_url: avatarUrl
-                    )
-
-                    try await supabase
-                        .from("users")
-                        .update(updateData)
-                        .eq("user_id", value: userId)
-                        .execute()
-
-                    print("✅ 匿名ユーザーをGoogleアカウントにアップグレード: \(email), avatar_url: \(avatarUrl ?? "none")")
-                } else {
-                    // Keep a photo the user chose in the app. Only fill in or
-                    // refresh the Google photo when there is none, or when the
-                    // current one is itself a Google photo.
-                    let currentAvatar = existingProfile.avatarUrl ?? ""
-                    let mayUseGooglePhoto = currentAvatar.isEmpty || currentAvatar.contains("googleusercontent.com")
-                    if let avatarUrl = avatarUrl, mayUseGooglePhoto, avatarUrl != currentAvatar {
-                        struct UpdateAvatar: Encodable {
-                            let avatar_url: String
-                        }
-
-                        let updateData = UpdateAvatar(avatar_url: avatarUrl)
-
-                        try await supabase
-                            .from("users")
-                            .update(updateData)
-                            .eq("user_id", value: userId)
-                            .execute()
-
-                        print("✅ 既存プロファイルのアバター更新: \(avatarUrl)")
-                    } else {
-                        print("✅ 既存プロファイルを使用")
-                    }
-                }
-            }
-
-            // Fetch profile
-            await fetchUserProfile(userId: userId)
-
+            let updated: [UserProfile] = try await supabase
+                .from("users").update(changes).eq("user_id", value: profile.userId).select().execute().value
+            return updated.first ?? profile
         } catch {
-            print("❌ プロファイル作成/更新エラー: \(error)")
-            // Continue even if profile creation fails
+            print("⚠️ プロファイル更新エラー: \(error)")
+            return profile
         }
     }
 
@@ -749,10 +665,9 @@ class UserAccountManager: ObservableObject {
             authError = nil
         }
 
-        print("📝 サインアップ試行: \(email)")
+        print("📝 サインアップ試行")
 
         do {
-            // Step 1: auth.usersテーブルにユーザー作成
             let authResponse = try await supabase.auth.signUp(
                 email: email,
                 password: password,
@@ -762,50 +677,9 @@ class UserAccountManager: ObservableObject {
                 ]
             )
 
-            print("✅ auth.users作成成功 - User ID: \(authResponse.user.id)")
-            print("📧 メール確認状態: \(authResponse.user.confirmedAt != nil ? "確認済み" : "未確認")")
-
-            // Step 2: public.usersテーブルにプロファイル作成
-            do {
-                // 認証完了を待つ
-                try await Task.sleep(nanoseconds: 1_000_000_000) // 1秒待機
-
-                struct UserProfile: Encodable {
-                    let user_id: String
-                    let name: String
-                    let email: String
-                    let newsletter_subscription: Bool
-                    let created_at: String
-                    let auth_provider: String
-                }
-
-                let profileData = UserProfile(
-                    user_id: authResponse.user.id.uuidString,
-                    name: displayName,
-                    email: email,
-                    newsletter_subscription: false,
-                    created_at: ISO8601DateFormatter().string(from: Date()),
-                    auth_provider: "email"
-                )
-
-                try await supabase
-                    .from("users")
-                    .insert(profileData)
-                    .execute()
-
-                print("✅ public.usersプロファイル作成成功 (auth_provider: email)")
-
-            } catch {
-                print("❌ プロファイル作成エラー: \(error)")
-                await MainActor.run {
-                    self.authError = "認証は成功しましたが、プロファイル情報の保存に失敗しました。"
-                }
-            }
-
-            // サインアップ成功後の処理
-            // メール確認状態に関係なく、常に自動ログインを実行
-            print("📧 サインアップ成功 - 自動ログイン実行（メール確認状態: \(authResponse.user.confirmedAt != nil ? "確認済み" : "未確認")）")
-            await self.performSignIn(email: email, password: password)
+            print("✅ サインアップ成功（メール確認状態: \(authResponse.user.confirmedAt != nil ? "確認済み" : "未確認")）")
+            // The profile is made by the sign-in, on the server, together with the free recording time
+            await self.performSignIn(email: email, password: password, displayName: displayName)
 
         } catch {
             await MainActor.run {
@@ -983,11 +857,26 @@ class UserAccountManager: ObservableObject {
     // MARK: - 認証成功後の統一初期化フロー
     /// 認証成功後にプロファイルとデバイスを取得する統一処理
     /// - Parameter authUserId: auth.usersテーブルのユーザーID
-    private func initializeAuthenticatedUser(authUserId: String) async {
-        print("🚀 認証成功後の初期化フロー開始: \(authUserId)")
+    ///   - profileIsFresh: the profile has just been read; false for one saved on the phone
+    private func initializeAuthenticatedUser(authUserId: String, profileIsFresh: Bool) async {
+        print("🚀 認証成功後の初期化フロー開始")
 
         // 1. プロファイル取得
-        await fetchUserProfile(userId: authUserId)
+        if !profileIsFresh {
+            let attempt = await MainActor.run { self.authAttempt }
+            // They were a member: when the profile is gone they left, and only signing in makes a new one
+            let state = await registration.resolve(userId: authUserId, mode: .check)
+            guard await isCurrent(attempt) else { return }
+            switch state {
+            case .member(let profile):
+                await MainActor.run { self.keep(profile) }
+            case .signInRequired:
+                await requireSignInAgain()
+                return
+            case .unavailable:
+                print("⚠️ プロファイルを確認できないため、保存済みの会員情報で続行")
+            }
+        }
 
         // Anonymous logins from before sample mode (2026-11-17) are no longer used:
         // sign them out; signed-out visitors see the sample without an account.
@@ -1044,46 +933,23 @@ class UserAccountManager: ObservableObject {
 
     // MARK: - ユーザープロファイル取得
     func fetchUserProfile(userId: String) async {
-        print("👤 ユーザープロファイル取得開始: \(userId)")
-
         do {
-            // Supabase SDKの標準メソッドを使用
-            let profiles: [UserProfile] = try await supabase
-                .from("users")
-                .select()
-                .eq("user_id", value: userId)
-                .limit(1)
-                .execute()
-                .value
-
-            if let profile = profiles.first {
-                // currentUserにプロファイルを設定
-                await MainActor.run {
-                    if var updatedUser = self.currentUser {
-                        updatedUser.profile = profile
-                        self.currentUser = updatedUser
-                        self.saveUserToDefaults(updatedUser)
-                    }
-                }
-
-                print("✅ プロファイル取得成功")
-                print("   - 名前: \(profile.name ?? "未設定")")
-                print("   - ステータス: \(profile.status ?? "未設定")")
-                print("   - user_id: \(profile.userId)")
-            } else {
-                print("⚠️ プロファイルが見つかりません")
+            if let profile = try await registration.fetchProfile(userId) {
+                await MainActor.run { self.keep(profile) }
             }
-
         } catch {
             print("❌ プロファイル取得エラー: \(error)")
-            // データベースエラーの詳細を表示
-            if let dbError = error as? PostgrestError {
-                print("   - コード: \(dbError.code ?? "不明")")
-                print("   - メッセージ: \(dbError.message)")
-            }
         }
     }
-    
+
+    @MainActor
+    private func keep(_ profile: UserProfile) {
+        guard var user = currentUser, user.id.lowercased() == profile.userId.lowercased() else { return }
+        user.profile = profile
+        currentUser = user
+        saveUserToDefaults(user)
+    }
+
     // MARK: - 確認メール再送機能
     func resendConfirmationEmail(email: String) {
         isLoading = true
@@ -1167,79 +1033,59 @@ class UserAccountManager: ObservableObject {
     
     // 必要に応じてトークンをリフレッシュ
     private func refreshTokenIfNeeded() async {
-        guard let refreshToken = currentUser?.refreshToken else {
+        guard currentUser?.refreshToken != nil else {
             print("❌ リフレッシュトークンがありません")
             return
         }
         
-        _ = await refreshTokenWithRetry(refreshToken: refreshToken)
+        await refreshCurrentUser()
     }
     
-    // リトライ機能付きトークンリフレッシュ
+    /// Refresh the signed-in user's tokens. Does not sign anyone in.
     @discardableResult
-    private func refreshTokenWithRetry(refreshToken: String, maxRetries: Int = 1) async -> Bool {  // 📊 Phase 2-A: デフォルト2回→1回
-        for attempt in 1...maxRetries {
-            print("🔄 [Phase 2-A] トークンリフレッシュ試行 \(attempt)/\(maxRetries)")
-
-            do {
-                // Supabase SDKのリフレッシュ機能を使用
-                let session = try await supabase.auth.refreshSession()
-
-                // 新しいトークンで情報を更新
-                if let email = session.user.email {
-                    // 📊 Phase 2-A: 有効期限を計算して保存（デフォルト1時間）
-                    let expiresAt = Date().addingTimeInterval(3600)  // 現在時刻 + 1時間
-
-                    let updatedUser = SupabaseUser(
-                        id: session.user.id.uuidString,
-                        email: email,
-                        accessToken: session.accessToken,
-                        refreshToken: session.refreshToken,
-                        profile: currentUser?.profile,
-                        expiresAt: expiresAt  // 📊 Phase 2-A: 有効期限を設定
-                    )
-
-                    // ✅ @Published プロパティの更新は @MainActor で実行
-                    await MainActor.run {
-                        self.currentUser = updatedUser
-                        self.isAuthenticated = true
-                        self.authState = .authenticated(userId: session.user.id.uuidString)
-                        self.saveUserToDefaults(updatedUser)
-                    }
-
-                    print("✅ [Phase 2-A] トークンリフレッシュ成功（有効期限: \(expiresAt)）")
-                    print("📅 新しいアクセストークンを取得")
-
-                    return true
-                }
-            } catch {
-                print("❌ トークンリフレッシュエラー (試行 \(attempt)): \(error)")
-
-                // 📊 Phase 2-A: 待機時間を短縮（1秒→0.5秒に）
-                if attempt < maxRetries {
-                    let delay = 0.5  // 0.5秒（従来: 1秒、2秒）
-                    print("⏳ [Phase 2-A] \(delay)秒後に再試行...")
-                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                }
-            }
+    private func refreshCurrentUser() async -> Bool {
+        guard let before = currentUser, let refreshed = await refreshSession(profile: before.profile) else { return false }
+        return await MainActor.run {
+            guard self.isAuthenticated, let now = self.currentUser, now.id == refreshed.id else { return false }
+            var user = refreshed
+            user.profile = now.profile   // may have been edited meanwhile
+            self.currentUser = user
+            self.saveUserToDefaults(user)
+            return true
         }
+    }
 
-        print("❌ トークンリフレッシュが\(maxRetries)回失敗しました")
-        return false
+    /// The session with new tokens, or nil. Changes no state.
+    private func refreshSession(profile: UserProfile?) async -> SupabaseUser? {
+        do {
+            let session = try await supabase.auth.refreshSession()
+            guard let email = session.user.email else { return nil }
+            return SupabaseUser(
+                id: session.user.id.uuidString,
+                email: email,
+                accessToken: session.accessToken,
+                refreshToken: session.refreshToken,
+                profile: profile,
+                expiresAt: Date().addingTimeInterval(3600)
+            )
+        } catch {
+            print("❌ トークンリフレッシュエラー: \(error)")
+            return nil
+        }
     }
     
     // 401エラー時の自動リカバリー
     func handleAuthenticationError() async -> Bool {
         print("🚨 認証エラーを検出 - 自動リカバリーを開始")
         
-        guard let refreshToken = currentUser?.refreshToken else {
+        guard currentUser?.refreshToken != nil else {
             print("❌ リフレッシュトークンがないため再ログインが必要です")
             await clearLocalAuthData()
             return false
         }
         
         // トークンリフレッシュを試行
-        let success = await refreshTokenWithRetry(refreshToken: refreshToken)
+        let success = await refreshCurrentUser()
         
         if !success {
             print("❌ 自動リカバリー失敗 - 再ログインが必要です")
@@ -1279,7 +1125,7 @@ class UserAccountManager: ObservableObject {
             // ✅ Step 2: 自分のユーザーにAPNsトークンを保存
             try await supabase
                 .from("users")
-                .update(["apns_token": token])
+                .update(["apns_token": token, "apns_environment": PushPermission.environment])
                 .eq("user_id", value: userId)
                 .execute()
 

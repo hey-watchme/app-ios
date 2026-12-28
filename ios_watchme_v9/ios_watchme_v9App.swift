@@ -93,8 +93,7 @@ struct MainAppView: View {
     @State private var showSampleIntro = false
     @State private var showRecordingSheet = false
     @State private var aiConsentGranted = false
-    @State private var showFirstLaunchGuide = false
-    @AppStorage("has_seen_first_launch_guide") private var hasSeenFirstLaunchGuide = false
+    @ObservedObject private var noticeCards = NoticeCardQueue.shared
     @State private var showMicTip = false
     @AppStorage("has_seen_mic_tip") private var hasSeenMicTip = false
 
@@ -134,18 +133,11 @@ struct MainAppView: View {
             // グローバルトーストオーバーレイ（最前面）
             ToastOverlay(toastManager: toastManager)
 
-            if showFirstLaunchGuide && userAccountManager.authState.isAuthenticated {
-                FirstLaunchGuideSheet(onDismiss: {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                        showFirstLaunchGuide = false
-                    }
-                    hasSeenFirstLaunchGuide = true
-                    if !hasSeenMicTip {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                            showMicTip = true
-                        }
-                    }
-                })
+            if let item = noticeCards.items.first, userAccountManager.authState.isAuthenticated {
+                NoticeCardPage(card: item.card, next: noticeCards.items.count > 1 ? "次へ" : "はじめる") {
+                    withAnimation(.easeInOut(duration: 0.3)) { noticeCards.closeFirst() }
+                }
+                .id(item.id)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .zIndex(2)
             }
@@ -346,14 +338,17 @@ struct MainAppView: View {
             if newValue.isAuthenticated {
                 showLogin = false
                 userAccountManager.signUpPrompt = nil
-                if !hasSeenFirstLaunchGuide {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                        showFirstLaunchGuide = true
-                    }
-                }
             } else {
                 // Signed out: back to the opening screen
                 sampleModeEntered = false
+            }
+        }
+        .task(id: userAccountManager.currentUser?.profile?.userId) {
+            await noticeCards.load(userId: userAccountManager.currentUser?.profile?.userId)
+        }
+        .onChange(of: noticeCards.isSettled) { _, settled in
+            if settled, !hasSeenMicTip, userAccountManager.authState.isAuthenticated {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { showMicTip = true }
             }
         }
         .onChange(of: userAccountManager.shouldResetToWelcome) { oldValue, newValue in
@@ -433,8 +428,24 @@ struct MainAppView: View {
                     .foregroundColor(Color.white.opacity(0.7))
             }
             .offset(y: 110)
-            .opacity(loadingStatusShown ? 1 : 0)
+            .opacity(loadingStatusShown && !userAccountManager.restoreStalled ? 1 : 0)
             .animation(.easeIn(duration: 0.4), value: loadingStatusShown)
+
+            if userAccountManager.restoreStalled {
+                VStack(spacing: 16) {
+                    Text("会員情報を確認できませんでした。\n通信状況を確かめて、もう一度お試しください。")
+                        .font(.footnote)
+                        .foregroundColor(.white.opacity(0.85))
+                        .multilineTextAlignment(.center)
+                    Button("もう一度試す") { userAccountManager.retryRestore() }
+                        .buttonStyle(.borderedProminent)
+                    Button("ログアウトして最初の画面へ") { userAccountManager.abandonRestore() }
+                        .font(.footnote)
+                        .foregroundColor(.white.opacity(0.7))
+                }
+                .padding(.horizontal, 32)
+                .offset(y: 170)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // Center on the whole screen like the launch screen, so the logo does not jump.

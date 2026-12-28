@@ -318,16 +318,11 @@ final class SubjectManager: ObservableObject {
             UserDefaults.standard.set(token, forKey: "pending_apns_token")
             return
         }
-        #if DEBUG
-        let environment = "sandbox"
-        #else
-        let environment = "production"
-        #endif
         Task {
             do {
                 try await SupabaseClientManager.shared.client
                     .from("users")
-                    .update(["apns_token": token, "apns_environment": environment])
+                    .update(["apns_token": token, "apns_environment": PushPermission.environment])
                     .eq("user_id", value: userId)
                     .execute()
                 UserDefaults.standard.removeObject(forKey: "pending_apns_token")

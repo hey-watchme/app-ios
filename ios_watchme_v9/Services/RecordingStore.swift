@@ -27,8 +27,9 @@ struct RecordingState {
     // Sending: everything on the device the server has not confirmed (not the chunk being written)
     var pending: [ChunkRecord] = []
 
-    // This month's recording time (nil until read, or when it could not be read)
+    // The account's recording time (nil until read, or when it could not be read)
     var quota: RecordingQuota?
+    var quotaIsLoading = false
     var stoppedByQuota = false
 
     // Errors shown inside the recording sheet
@@ -201,6 +202,7 @@ final class RecordingStore: ObservableObject {
             return
         }
         state.quota = quota
+        quotaOwner = userId
         if quota.isUsedUp {
             presentError(quota.usedUpMessage)
             return
@@ -233,17 +235,54 @@ final class RecordingStore: ObservableObject {
         }
     }
 
-    /// Read this month's recording time again (the recording screen shows it).
+    private var quotaOwner: String?
+    private var quotaRead = 0
+
+    /// Read the recording time again, for the recording screen and My Page. What was read for another account
+    /// is dropped first; when it cannot be read nothing is shown as if it were current.
     func refreshQuota() async {
-        if let quota = await RecordingQuota.fetch() { state.quota = quota }
+        let owner = userAccountManager.effectiveUserId
+        if owner != quotaOwner {
+            state.quota = nil
+            quotaOwner = owner
+        }
+        quotaRead += 1
+        let read = quotaRead
+        guard owner != nil else {
+            state.quotaIsLoading = false
+            return
+        }
+        state.quotaIsLoading = true
+        let quota = await RecordingQuota.fetch()
+        guard read == quotaRead else { return }   // a newer read answers for this one
+        state.quotaIsLoading = false
+        guard owner == userAccountManager.effectiveUserId else { return }
+        if quota != nil || !state.isRecording { state.quota = quota }
+    }
+
+    private var quotaFollowUp: Task<Void, Never>?
+
+    /// The server counts a recording a moment after it has arrived: read until it shows, a few times at most.
+    private func refreshQuotaAfterDelivery() {
+        let before = state.quota?.usedSeconds
+        quotaFollowUp?.cancel()
+        quotaFollowUp = Task { [weak self] in
+            for delay in [2.0, 4, 8, 16] {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard !Task.isCancelled, let self else { return }
+                await self.refreshQuota()
+                if let used = self.state.quota?.usedSeconds, used != before { return }
+            }
+        }
     }
 
     private var quotaEndsSession = false
     private var sessionLimitSeconds: TimeInterval?
 
     /// How long the current recording can run: the per-recording limit, or what is left of the month.
-    var sessionLimitMinutes: Int {
-        Int(((sessionLimitSeconds ?? AudioRecorderService.maxSessionSeconds) / 60).rounded(.down))
+    var sessionLimitText: String {
+        guard let sessionLimitSeconds else { return "1回の上限の\(Self.maxMinutes)分で自動的に終了します" }
+        return "録音時間の残り\(RecordingQuota.exact(sessionLimitSeconds))で自動的に終了します"
     }
 
     private var stoppedByUser: String?
@@ -294,7 +333,7 @@ final class RecordingStore: ObservableObject {
                 self.state.quota = quota
                 if quota.isUsedUp { throw AudioImportError.readFailed(quota.usedUpMessage) }
                 if let remaining = quota.remainingSeconds, duration > remaining {
-                    throw AudioImportError.readFailed("録音の残り時間を超えています。残り時間以内のファイルを選んでください。")
+                    throw AudioImportError.readFailed("録音の残り時間（\(RecordingQuota.exact(remaining))）を超えています。残り時間以内のファイルを選んでください。")
                 }
                 return true
             }
@@ -326,6 +365,7 @@ final class RecordingStore: ObservableObject {
         guard importSessions[sessionId] != nil,
               !uploader.pending.contains(where: { $0.sessionId == sessionId }) else { return }
         importSessions[sessionId] = nil
+        refreshQuotaAfterDelivery()
         ToastManager.shared.showSuccess(title: "取り込んだ録音を送り終えました", subtitle: "分析結果をお待ちください")
     }
 
@@ -449,12 +489,14 @@ final class RecordingStore: ObservableObject {
             return
         }
         if record.sessionId == nil {
+            refreshQuotaAfterDelivery()
             ToastManager.shared.showSuccess(title: "送信完了", subtitle: "分析結果をお待ちください")
             return
         }
         // The whole session is delivered once nothing of it is left and recording has stopped
         guard record.sessionId == lastSessionId, !state.isRecording,
               !uploader.pending.contains(where: { $0.sessionId == record.sessionId }) else { return }
+        refreshQuotaAfterDelivery()
         // One recording, one result: the 5-minute pieces are not the person's concern.
         ToastManager.shared.showSuccess(title: "録音を送り終えました", subtitle: "分析結果をお待ちください")
     }

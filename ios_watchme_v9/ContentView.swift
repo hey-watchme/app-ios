@@ -16,6 +16,7 @@ struct ContentView: View {
     @EnvironmentObject var recordingStore: RecordingStore
     @EnvironmentObject var toastManager: ToastManager
     @ObservedObject private var audioKeep = AudioKeepStore.shared
+    @ObservedObject private var noticeCards = NoticeCardQueue.shared
 
     // シンプルな状態管理
     @State private var selectedLocalDate: String = ""
@@ -206,17 +207,21 @@ struct ContentView: View {
             UserInfoView(userAccountManager: userAccountManager)
                 .environmentObject(subjectManager)
                 .environmentObject(dataManager)
+                .environmentObject(recordingStore)
                 .preferredColorScheme(.dark)
         }
-        .task {
+        .task(id: userAccountManager.currentUser?.profile?.userId) {
             // Never replay an opt-in queued by an older build.
             UserDefaults.standard.removeObject(forKey: "pendingResearchConsent")
-            guard userAccountManager.authState.isAuthenticated else { return }
+            // Settings can be saved only for a member, so they are asked about only once the profile is there
+            guard userAccountManager.authState.isAuthenticated,
+                  userAccountManager.currentUser?.profile != nil else { return }
             await audioKeep.syncAfterSignIn(isAnonymous: userAccountManager.isAnonymousUser)
         }
         .background(
             Color.clear.sheet(isPresented: Binding(
-                get: { audioKeep.showPrompt },
+                // After the welcome cards, never on top of them
+                get: { audioKeep.showPrompt && noticeCards.isSettled },
                 set: { if !$0 { audioKeep.showPrompt = false } }
             )) {
                 AudioKeepPromptView(store: audioKeep)
