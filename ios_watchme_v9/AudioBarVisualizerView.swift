@@ -15,11 +15,11 @@ struct AudioBarVisualizerView: View {
     // Number of bars to display
     private let barCount: Int = 40
 
-    // Bar appearance
-    private let barWidth: CGFloat = 4
-    private let barSpacing: CGFloat = 3
-    private let maxBarHeight: CGFloat = 120
-    private let minBarHeight: CGFloat = 4
+    // Bar appearance: across the whole width, high enough to be the middle of the recording screen
+    private let barSpacing: CGFloat = 4
+    static let height: CGFloat = 190
+    private let maxBarHeight = AudioBarVisualizerView.height
+    private let minBarHeight: CGFloat = 5
 
     @State private var barHeights: [CGFloat] = []
 
@@ -27,13 +27,15 @@ struct AudioBarVisualizerView: View {
     var body: some View {
         HStack(spacing: barSpacing) {
             ForEach(0..<barCount, id: \.self) { index in
-                RoundedRectangle(cornerRadius: 2)
+                Capsule()
                     .fill(Color.white)
-                    .frame(width: barWidth, height: barHeights.indices.contains(index) ? barHeights[index] : minBarHeight)
+                    .frame(height: barHeights.indices.contains(index) ? barHeights[index] : minBarHeight)
                     .animation(.easeOut(duration: 0.1), value: barHeights.indices.contains(index) ? barHeights[index] : minBarHeight)
             }
         }
+        .frame(maxWidth: .infinity)
         .frame(height: maxBarHeight)
+        .accessibilityHidden(true)
         .onAppear {
             initializeBarHeights()
         }
