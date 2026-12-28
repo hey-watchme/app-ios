@@ -11,7 +11,7 @@
 import SwiftUI
 
 enum AIProcessingConsent {
-    static let version = "2026-12-13"
+    static let version = "2026-12-25"
 
     private static func key(_ userId: String) -> String { "aiProcessingConsent.\(userId)" }
 
@@ -26,7 +26,7 @@ enum AIProcessingConsent {
     }
 
     static let points = [
-        "音声は、東京にある当社のサーバー（Amazon Web Services）に送って分析します。音声は分析が終わってから3日で削除します（研究への協力に同意した場合を除く）。",
+        "音声は、東京にある当社のサーバー（Amazon Web Services）に送って分析します。音声は分析終了後3日で削除します。音声を残す設定の場合は、再生用の音声を保存します。",
         "文字起こしのために、音声を ElevenLabs に送ります。送った音声と文字起こしは、同社の米国のサーバーで処理・保存されます。",
         "録音を聞いて、場面・話している人・やりとり・声や音を記録し、分析の文章を書くために、音声、文字起こし、声の測定値、登録された分析対象の情報を OpenAI に送ります。",
         "ElevenLabs で文字起こしができないときは、代わりに音声を Google（Gemini API）に送って文字起こしをします。",

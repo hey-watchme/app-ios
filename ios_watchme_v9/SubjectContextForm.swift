@@ -245,7 +245,7 @@ final class SubjectContextForm: ObservableObject {
                 concerns: trimmedConcerns.isEmpty ? nil : trimmedConcerns,
                 household: .object(updatedHousehold),
                 writesAge: birthDate != nil
-            )).eq("subject_id", value: subjectId).execute()
+            ), returning: .minimal).eq("subject_id", value: subjectId).execute()
             household = updatedHousehold
 
             if homePlaceId == nil {

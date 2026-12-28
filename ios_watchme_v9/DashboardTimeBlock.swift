@@ -91,6 +91,11 @@ struct DashboardTimeBlock: Codable, Equatable, Identifiable {
     let metricsRaw: String?  // Fixed measurements (profile_result.metrics) as JSON
     let readingRaw: String?  // The reading of how people got along (profile_result.reading, a trial) as JSON
     let vocalEmotionRaw: String?  // emotion2vec scores (profile_result.vocal_emotion) as JSON
+    let profilerStatus: String?
+    var importAnalysisState: ImportAnalysisState {
+        ImportAnalysisState(status: profilerStatus, stages: stages,
+                            hasResult: readingRaw != nil || !(summary ?? "").isEmpty || vibeScore != nil)
+    }
     let stages: [SpotStage]  // per-stage progress (spot_stages); empty for old recordings
     let recordedAt: String?  // spot_results.recorded_at (UTC); keys the events of this recording
     let recordingRaw: String?  // profile_result.recording (session, chunk sequence, duration) as JSON
@@ -154,6 +159,7 @@ struct DashboardTimeBlock: Codable, Equatable, Identifiable {
         metricsRaw = nil
         readingRaw = nil
         vocalEmotionRaw = nil
+        profilerStatus = nil
         stages = []
         recordedAt = nil
         recordingRaw = nil
@@ -309,6 +315,7 @@ struct DashboardTimeBlock: Codable, Equatable, Identifiable {
          metricsRaw: String? = nil,
          readingRaw: String? = nil,
          vocalEmotionRaw: String? = nil,
+         profilerStatus: String? = nil,
          stages: [SpotStage] = [],
          recordedAt: String? = nil,
          recordingRaw: String? = nil,
@@ -335,6 +342,7 @@ struct DashboardTimeBlock: Codable, Equatable, Identifiable {
         self.metricsRaw = metricsRaw
         self.readingRaw = readingRaw
         self.vocalEmotionRaw = vocalEmotionRaw
+        self.profilerStatus = profilerStatus
         self.stages = stages
         self.recordedAt = recordedAt
         self.recordingRaw = recordingRaw

@@ -21,6 +21,7 @@
 
 import Foundation
 import Network
+import AVFoundation
 import UIKit
 
 @MainActor
@@ -141,7 +142,10 @@ final class ChunkUploader: NSObject, ObservableObject {
     }
 
     /// The file is closed: queue it for sending. `isFinal` marks a session's last chunk.
-    func chunkFinished(id: String, isFinal: Bool? = nil) async {
+    func chunkFinished(id: String, isFinal: Bool? = nil, announce: Bool = false) async {
+        if let item = await journal.record(id: id), item.fileURL.pathExtension == "wav" {
+            guard await validateWAV(item, final: isFinal) else { return }
+        }
         let record = await journal.update(id: id) { record in
             record.state = .recorded
             if record.sessionId != nil, let isFinal {
@@ -153,7 +157,27 @@ final class ChunkUploader: NSObject, ObservableObject {
             }
         }
         await refresh()
-        if record != nil { kick() }
+        if record != nil {
+            if announce { ToastManager.shared.showInfo(title: "録音を送っています", subtitle: "届き次第お知らせします") }
+            kick()
+        }
+    }
+
+    private func validateWAV(_ item: ChunkRecord, final: Bool?) async -> Bool {
+        let continuation = (item.sequence ?? 0) > 0 || final == false
+        do {
+            _ = try WAVFile.checkedDuration(of: item.fileURL, continuation: continuation)
+            return true
+        } catch WAVFile.RepairError.tooShort {
+            await delete(id: item.id)
+            if !continuation {
+                ToastManager.shared.showInfo(title: "録音が短すぎました", subtitle: "1秒を超えて録音してください。")
+            }
+        } catch {
+            await fail(item.id, message: "録音ファイルの形式を確認できませんでした", permanent: true)
+            await refresh()
+        }
+        return false
     }
 
     /// YYYY-MM-DD/HH-mm-ss.ext in the device's timezone (the same layout the recorder uses).
@@ -226,7 +250,7 @@ final class ChunkUploader: NSObject, ObservableObject {
 
     private func recover(_ record: ChunkRecord) async {
         do {
-            let duration = try WAVFile.repairHeader(at: record.fileURL)
+            let duration = try WAVFile.repairHeader(at: record.fileURL, continuation: (record.sequence ?? 0) > 0)
             await journal.update(id: record.id) {
                 $0.state = .recorded
                 $0.durationSeconds = duration
@@ -255,10 +279,13 @@ final class ChunkUploader: NSObject, ObservableObject {
         let root = UploadJournal.documentsDirectory
         guard let dirs = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey]) else { return }
         for dir in dirs where dir.lastPathComponent.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil {
-            guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.creationDateKey]) else { continue }
+            guard (try? dir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+                  let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.creationDateKey]) else { continue }
             for file in files where ["wav", "m4a"].contains(file.pathExtension.lowercased()) {
                 let fileName = "\(dir.lastPathComponent)/\(file.lastPathComponent)"
-                guard !known.contains(fileName) else { continue }
+                guard !known.contains(fileName),
+                      file.lastPathComponent.range(of: #"^\d{2}-\d{2}-\d{2}\.(wav|m4a)$"#, options: .regularExpression) != nil,
+                      (try? file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else { continue }
                 let created = (try? file.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? Date()
                 // A stray WAV may have been cut off by a crash before the journal knew it: fix the header sizes
                 // from the file length (harmless on a complete file).
@@ -355,6 +382,25 @@ final class ChunkUploader: NSObject, ObservableObject {
         }
 
         do {
+            // Recheck retries and files recovered from the old journal too.
+            switch record.fileURL.pathExtension {
+            case "wav":
+                guard await validateWAV(record, final: record.isFinal) else { return }
+            case "m4a":
+                let asset = AVURLAsset(url: record.fileURL)
+                guard let tracks = try? await asset.load(.tracks),
+                      let duration = try? await asset.load(.duration).seconds,
+                      !tracks.isEmpty, tracks.allSatisfy({ $0.mediaType == .audio }),
+                      duration.isFinite, duration > WAVFile.minimumExclusive else {
+                    await fail(record.id, message: "1秒を超える音声ファイルを選んでください", permanent: true)
+                    await refresh()
+                    return
+                }
+            default:
+                await fail(record.id, message: "対応していないファイル形式です", permanent: true)
+                await refresh()
+                return
+            }
             let presigned = try await presign(record)
             var request = URLRequest(url: presigned.url)
             request.httpMethod = "PUT"

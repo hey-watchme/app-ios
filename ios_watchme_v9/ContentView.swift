@@ -15,7 +15,6 @@ struct ContentView: View {
     @EnvironmentObject var dataManager: SupabaseDataManager
     @EnvironmentObject var recordingStore: RecordingStore
     @EnvironmentObject var toastManager: ToastManager
-    @ObservedObject private var researchConsent = ResearchConsentStore.shared
     @ObservedObject private var audioKeep = AudioKeepStore.shared
 
     // シンプルな状態管理
@@ -210,21 +209,14 @@ struct ContentView: View {
                 .preferredColorScheme(.dark)
         }
         .task {
-            // Research consent: apply the sign-up choice, or ask once (not for guests).
+            // Never replay an opt-in queued by an older build.
+            UserDefaults.standard.removeObject(forKey: "pendingResearchConsent")
             guard userAccountManager.authState.isAuthenticated else { return }
-            await researchConsent.syncAfterSignIn(
-                email: userAccountManager.currentUser?.email,
-                isAnonymous: userAccountManager.isAnonymousUser
-            )
             await audioKeep.syncAfterSignIn(isAnonymous: userAccountManager.isAnonymousUser)
         }
-        .sheet(isPresented: $researchConsent.showFirstLoginPrompt) {
-            ResearchConsentPromptView(store: researchConsent)
-        }
-        // Keeping audio is asked after the research question, never on top of it
         .background(
             Color.clear.sheet(isPresented: Binding(
-                get: { audioKeep.showPrompt && !researchConsent.showFirstLoginPrompt },
+                get: { audioKeep.showPrompt },
                 set: { if !$0 { audioKeep.showPrompt = false } }
             )) {
                 AudioKeepPromptView(store: audioKeep)
@@ -264,7 +256,8 @@ struct ContentView: View {
         }
         .onChange(of: recordingStore.state.errorMessage) { oldValue, newValue in
             // 録音エラーをToastで表示（エラーメッセージ統一）
-            if let error = newValue, !error.isEmpty, recordingStore.state.showError {
+            // The recording sheet already displays the error inline.
+            if !showRecordingSheet, let error = newValue, !error.isEmpty, recordingStore.state.showError {
                 toastManager.showError(title: "録音エラー", subtitle: error)
                 print("🍞 [Toast] 録音エラー表示: \(error)")
             }

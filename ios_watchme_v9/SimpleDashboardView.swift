@@ -106,20 +106,47 @@ struct SimpleDashboardView: View {
 
     // MARK: - Activity card and recordings (docs/product/screens.md「ホーム」)
 
-    private var activityBanner: ActivityBanner? {
+    @Environment(\.scenePhase) private var dashboardPhase
+    @State private var lastProgressCheck = Date()
+    @ObservedObject private var imports = ImportNotices.shared
+    private var unreadImports: [ImportNotice] {
+        imports.unread(account: userAccountManager.effectiveUserId, subject: subjectManager.selectedSubjectID)
+    }
+
+    private func importCard(_ notice: ImportNotice) -> some View {
+        let block = (timeBlocks + otherDayBlocks).first {
+            notice.matches(subject: $0.subjectId, recordedAt: $0.recordedAt)
+        }
+        let sending = recordingStore.state.pending.contains {
+            $0.subjectId == notice.subject && ImportNotice.second(of: $0.sessionStartedAt ?? $0.recordedAt) == notice.second
+        }
+        return ImportedRecordingNotice(notice: notice, block: block, sending: sending) { selectedSpotForDetail = $0 }
+    }
+
+    private var activityBanners: [ActivityBanner] {
         let unsent = recordingStore.state.isRecording ? 0 : recordingStore.state.pending.filter { $0.state != .blocked }.count
-        return ActivityBanner.current(blocks: timeBlocks + otherDayBlocks, unsentChunks: unsent,
-                                      viewingDate: localDate, seen: activitySeen)
+        _ = lastProgressCheck
+        let pinned = unreadImports
+        let blocks = (timeBlocks + otherDayBlocks).filter { block in
+            !pinned.contains { $0.matches(subject: block.subjectId, recordedAt: block.recordedAt) }
+        }
+        var ids = Set<String>()
+        let running = blocks.filter { $0.stages.isInProgress && ids.insert($0.id).inserted }
+        var banners: [ActivityBanner] = []
+        if unsent > 0 { banners.append(.sending(left: unsent)) }
+        for block in running {
+            if let banner = ActivityBanner.current(blocks: [block], unsentChunks: 0, viewingDate: localDate, seen: activitySeen) {
+                banners.append(banner)
+            }
+        }
+        if banners.isEmpty, let latest = ActivityBanner.current(blocks: blocks, unsentChunks: 0, viewingDate: localDate, seen: activitySeen) {
+            banners.append(latest)
+        }
+        return banners
     }
 
     private func openActivity(_ banner: ActivityBanner) {
-        switch banner {
-        case .recordingDone(let id, _), .recordingFailed(let id, _), .dayUpdated(let id, _, _):
-            ActivitySeen.addRecording(id)
-            activitySeen = ActivitySeen.load()
-        default:
-            break
-        }
+        if case .dayUpdated(let id, _, _) = banner { ActivitySeen.addRecording(id) }
         switch banner {
         case .analysing(let id, _, _), .recordingDone(let id, _), .recordingFailed(let id, _):
             selectedSpotForDetail = (timeBlocks + otherDayBlocks).first { $0.id == id }
@@ -166,7 +193,8 @@ struct SimpleDashboardView: View {
                             // 1. Notices: the activity (a recording sent, analysed, done) and the open questions,
                             // in one place and one shape (docs/product/screens.md)
                             VStack(spacing: 8) {
-                                if let banner = activityBanner {
+                                ForEach(unreadImports) { notice in importCard(notice) }
+                                ForEach(activityBanners, id: \.self) { banner in
                                     ActivityBannerView(
                                         banner: banner,
                                         onTap: { openActivity(banner) }
@@ -370,6 +398,19 @@ struct SimpleDashboardView: View {
         }
         .task(id: LoadDataTrigger(localDate: localDate, subjectId: subjectManager.selectedSubjectID, refreshTrigger: refreshTrigger)) {
             await loadOtherDayBlocks()
+        }
+        .task(id: dashboardPhase) {
+            guard dashboardPhase == .active else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
+                guard selectedLocalDate == localDate,
+                      (timeBlocks + otherDayBlocks).contains(where: { $0.stages.hasPendingStatus || $0.profilerStatus == "processing" }) else { continue }
+                lastProgressCheck = Date()
+                if !isLoading {
+                    await loadAllData(showLoading: false)
+                    await loadOtherDayBlocks()
+                }
+            }
         }
         .task(id: subjectManager.selectedSubjectID) {
             guard let subjectId = subjectManager.selectedSubjectID else { await realtime.stop(); return }

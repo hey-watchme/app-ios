@@ -12,7 +12,15 @@ import AVFoundation
 
 struct SpotDetailView: View {
     let subjectId: String
-    let spotData: DashboardTimeBlock
+    @State private var spotData: DashboardTimeBlock
+    @State private var lastCheck = Date()
+    @State private var reportsFailure = false
+    @Environment(\.scenePhase) private var scenePhase
+
+    init(subjectId: String, spotData: DashboardTimeBlock) {
+        self.subjectId = subjectId
+        _spotData = State(initialValue: spotData)
+    }
 
     @Environment(\.dismiss) var dismiss
     @EnvironmentObject var dataManager: SupabaseDataManager
@@ -49,7 +57,20 @@ struct SpotDetailView: View {
                     // While the analysis is still running, how far it has got; once finished,
                     // which stages failed (otherwise the screen is just empty)
                     if spotData.stages.isInProgress || spotData.stages.hasFailed {
-                        stageProgressCard
+                        stageProgressCard.id(lastCheck)
+                        if spotData.stages.hasFailed {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Label("分析エラー", systemImage: "exclamationmark.triangle")
+                                    .foregroundColor(.accentCoral).font(.headline)
+                                Text("一部の処理が完了しませんでした。取得できた結果は引き続き確認できます。")
+                                    .font(.subheadline)
+                                Button("エラーを報告") { reportsFailure = true }
+                                    .foregroundColor(.accentTeal)
+                                if canDelete { deleteSection }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14).background(Color.darkCard, in: RoundedRectangle(cornerRadius: 12))
+                        }
                     }
 
                     // 1. At a glance: the score, the picture of the recording (emoji along the
@@ -101,7 +122,7 @@ struct SpotDetailView: View {
                     // 4. The data: measurements and raw results, folded away at the bottom
                     dataSection
 
-                    deleteSection
+                    if !spotData.stages.hasFailed { deleteSection }
 
                     Spacer()
                         .frame(height: 40)
@@ -155,7 +176,39 @@ struct SpotDetailView: View {
         .task(id: spotData.recordedAt) { await loadSaved() }
         // Opened from anywhere (a recording card, the report, the activity card): the home screen's
         // "分析完了" and "…を更新" for this recording have been seen
-        .onAppear { ActivitySeen.addRecording(spotData.id) }
+        .sheet(isPresented: $reportsFailure) {
+            FeedbackFormView(context: .bugReport, draft: failureDraft)
+                .environmentObject(userAccountManager)
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            markViewedIfFinished()
+            while spotData.stages.hasPendingStatus || spotData.profilerStatus == "processing", let date = spotData.date, let timestamp = spotData.recordedAt {
+                do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
+                let blocks = await dataManager.fetchDashboardTimeBlocks(
+                    subjectId: subjectId, localDate: date, timezone: subjectManager.getTimezone(for: subjectId))
+                guard !Task.isCancelled else { return }
+                if let fresh = blocks.first(where: { $0.recordedAt == timestamp }), !fresh.stages.isEmpty || fresh.profilerStatus != nil {
+                    spotData = fresh
+                } else {
+                    // Even without a network event, re-evaluate the local deadline.
+                    lastCheck = Date()
+                }
+                markViewedIfFinished()
+            }
+        }
+    }
+
+    private var failureDraft: String {
+        let labels = spotData.stages.ordered.filter { $0.status == "failed" }.map(\.label).joined(separator: "、")
+        return "録音の分析エラーを報告します。\n録音日時　\(spotData.localTime ?? spotData.displayTime)\n対象の処理　\(labels)\n"
+    }
+
+    private func markViewedIfFinished() {
+        guard !spotData.importAnalysisState.isPending else { return }
+        ActivitySeen.addRecording(spotData.id)
+        ImportNotices.shared.opened(account: userAccountManager.effectiveUserId, subject: subjectId,
+                                    recordedAt: spotData.recordedAt, inProgress: false)
     }
 
     // MARK: - Saved (bookmark)
@@ -223,6 +276,8 @@ struct SpotDetailView: View {
         do {
             let network = NetworkManager(userAccountManager: userAccountManager, subjectManager: subjectManager)
             try await network.deleteRecording(subjectId: subjectId, recordedAt: recordedAt)
+            ImportNotices.shared.opened(account: userAccountManager.effectiveUserId, subject: subjectId,
+                                        recordedAt: recordedAt, inProgress: false)
             NotificationCenter.default.post(name: .recordingDeleted, object: nil)
             ToastManager.shared.showSuccess(title: "録音を削除しました")
             dismiss()

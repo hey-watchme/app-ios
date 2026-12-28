@@ -29,7 +29,8 @@ struct FeedbackFormView: View {
     @State private var errorMessage: String = ""
 
     // コンテキストに応じた初期化
-    init(context: FeedbackContext) {
+    init(context: FeedbackContext, draft: String = "") {
+        _messageBody = State(initialValue: draft)
         self.context = context
 
         // コンテキストに応じてデフォルトカテゴリを設定

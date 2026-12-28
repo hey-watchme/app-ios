@@ -37,7 +37,7 @@ enum AudioImportError: LocalizedError {
         case .readFailed(let message):
             return "音声を読み込めませんでした: \(message)"
         case .empty:
-            return "音声がほとんど入っていませんでした"
+            return "1秒を超える音声を選んでください。"
         case .tooLong(let seconds):
             return "取り込めるのは\(Int(AudioRecorderService.maxSessionSeconds / 60))分までの音声です（このファイルは\(Int(seconds / 60))分）"
         }
@@ -95,22 +95,20 @@ enum AudioImporter {
         originalDates: FileDates?,
         subjectId: String,
         timezone: TimeZone,
-        remainingSeconds: Double? = nil,
+        shouldSend: @MainActor (Date, Double) async throws -> Bool,
         progress: @escaping @MainActor (Double) -> Void
-    ) async throws -> ImportResult {
+    ) async throws -> ImportResult? {
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .audio)
         guard !tracks.isEmpty else { throw AudioImportError.noAudioTrack }
         let duration = try await asset.load(.duration).seconds
-        guard duration.isFinite, duration >= 1 else { throw AudioImportError.empty }
+        guard duration.isFinite, duration > WAVFile.minimumExclusive else { throw AudioImportError.empty }
         // The same limit as a recording session: the server transcribes one session in one call
         guard duration <= AudioRecorderService.maxSessionSeconds + 1 else { throw AudioImportError.tooLong(seconds: duration) }
 
-        if let remainingSeconds, duration > remainingSeconds {
-            throw AudioImportError.readFailed("録音の残り時間を超えています。残り時間以内のファイルを選んでください。")
-        }
-        try ensureFreeSpace(forSeconds: duration)
         let (startedAt, source) = await recordingStart(of: asset, dates: originalDates ?? FileDates.of(url), duration: duration)
+        guard try await shouldSend(startedAt, duration) else { return nil }
+        try ensureFreeSpace(forSeconds: duration)
 
         // Keep converting for a while if the person leaves the app
         var backgroundTask = UIBackgroundTaskIdentifier.invalid
@@ -142,6 +140,7 @@ enum AudioImporter {
                     while reader.status == .reading, let buffer = output.copyNextSampleBuffer() {
                         if let block = CMSampleBufferGetDataBuffer(buffer) {
                             let length = CMBlockBufferGetDataLength(block)
+                            guard length > 0 else { continue }
                             var data = Data(count: length)
                             let status = data.withUnsafeMutableBytes { raw in
                                 CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: raw.baseAddress!)
@@ -251,9 +250,11 @@ enum AudioImporter {
             let fileName = ChunkUploader.fileName(for: recordedAt, timezone: timezone)
             let url = UploadJournal.documentsDirectory.appendingPathComponent(fileName)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            // The same file imported twice maps to the same names; the server treats it as the same recording.
-            try? FileManager.default.removeItem(at: url)
-            FileManager.default.createFile(atPath: url.path, contents: WAVFile.header(dataSize: 0))
+            do {
+                try WAVFile.header(dataSize: 0).write(to: url, options: .withoutOverwriting)
+            } catch CocoaError.fileWriteFileExists {
+                throw AudioImportError.readFailed("同じ日時の録音が端末に残っています。送信状況をご確認ください。")
+            }
             handle = try FileHandle(forWritingTo: url)
             try handle?.seekToEnd()
 
@@ -278,13 +279,12 @@ enum AudioImporter {
             ChunkUploader.shared.activeRecordingIds.remove(id)
 
             if let record = await UploadJournal.shared.record(id: id) {
-                if currentBytes < Int(WAVFile.bytesPerSecond) {
-                    // Less than a second at the very end: not worth a recording of its own.
+                if currentBytes == 0 || (chunkCount == 1 && currentBytes <= Int(WAVFile.bytesPerSecond * WAVFile.minimumExclusive)) {
                     await ChunkUploader.shared.delete(id: id)
                     chunkCount -= 1
                     return
                 }
-                try WAVFile.repairHeader(at: record.fileURL)
+                try WAVFile.repairHeader(at: record.fileURL, continuation: chunkCount > 1)
             }
             await ChunkUploader.shared.chunkFinished(id: id, isFinal: isFinal)
         }

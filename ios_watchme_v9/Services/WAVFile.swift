@@ -14,9 +14,13 @@ enum WAVFile {
     static let bytesPerSecond: Double = 16_000 * 2 * 1  // sample rate * bytes per sample * channels
 
     struct Layout {
+        let fileSize: UInt64
         let dataOffset: UInt64   // first byte of samples
         let dataSize: UInt64     // as written in the header
     }
+
+    // Applies to a whole recording, never to a short tail of a longer session.
+    static let minimumExclusive: Double = 1
 
     enum RepairError: LocalizedError {
         case notRIFF
@@ -38,7 +42,7 @@ enum WAVFile {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         let fileSize = try handle.seekToEnd()
-        guard fileSize >= 12 else { throw RepairError.tooShort }
+        guard fileSize >= 12 else { throw RepairError.notRIFF }
         try handle.seek(toOffset: 0)
         guard let head = try handle.read(upToCount: 12), head.count == 12,
               head[0..<4] == Data("RIFF".utf8), head[8..<12] == Data("WAVE".utf8) else {
@@ -46,13 +50,23 @@ enum WAVFile {
         }
 
         var offset: UInt64 = 12
+        var pcm = false
         while offset + 8 <= fileSize {
             try handle.seek(toOffset: offset)
             guard let header = try handle.read(upToCount: 8), header.count == 8 else { break }
             let id = String(decoding: header[0..<4], as: UTF8.self)
             let size = UInt64(littleEndian32(header[4..<8]))
+            if id == "fmt " {
+                // Compare the 16 PCM format bytes, allowing CoreAudio's padding chunks.
+                guard size >= 16, let format = try handle.read(upToCount: 16),
+                      format == self.header(dataSize: 0).subdata(in: 20..<36) else {
+                    throw RepairError.notRIFF
+                }
+                pcm = true
+            }
             if id == "data" {
-                return Layout(dataOffset: offset + 8, dataSize: size)
+                guard pcm else { throw RepairError.notRIFF }
+                return Layout(fileSize: fileSize, dataOffset: offset + 8, dataSize: size)
             }
             // Chunks are word-aligned; a zero/garbage size on the data chunk is handled above, others we skip.
             let advance = 8 + size + (size % 2)
@@ -60,6 +74,16 @@ enum WAVFile {
             offset += advance
         }
         throw RepairError.noDataChunk
+    }
+
+    /// Validate the finalized file before presigning. Padding isn't audio.
+    static func checkedDuration(of url: URL, continuation: Bool) throws -> Double {
+        let info = try layout(of: url)
+        guard info.dataOffset + info.dataSize == info.fileSize,
+              info.dataSize.isMultiple(of: 2) else { throw RepairError.notRIFF }
+        let seconds = Double(info.dataSize) / bytesPerSecond
+        guard seconds > (continuation ? 0 : minimumExclusive) else { throw RepairError.tooShort }
+        return seconds
     }
 
     /// Seconds of audio actually present on disk (from the file length, not the header).
@@ -91,12 +115,12 @@ enum WAVFile {
 
     /// Rewrite the RIFF and data sizes from the file length. Returns the duration in seconds.
     @discardableResult
-    static func repairHeader(at url: URL) throws -> Double {
+    static func repairHeader(at url: URL, continuation: Bool = false) throws -> Double {
         let layout = try layout(of: url)
         let handle = try FileHandle(forUpdating: url)
         defer { try? handle.close() }
         let fileSize = try handle.seekToEnd()
-        guard fileSize > layout.dataOffset + UInt64(bytesPerSecond) else { throw RepairError.tooShort }
+        guard fileSize > layout.dataOffset + (continuation ? 0 : UInt64(bytesPerSecond * minimumExclusive)) else { throw RepairError.tooShort }
 
         let dataSize = UInt32(truncatingIfNeeded: fileSize - layout.dataOffset)
         let riffSize = UInt32(truncatingIfNeeded: fileSize - 8)

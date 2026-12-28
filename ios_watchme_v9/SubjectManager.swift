@@ -142,7 +142,7 @@ final class SubjectManager: ObservableObject {
     private func fetchSubjects(userId: String) async throws -> [SubjectEntry] {
         let rows: [MemberRow] = try await supabase
             .from("subject_members")
-            .select("role, subjects(*)")
+            .select("role, subjects(\(SubjectRow.fields))")
             .eq("user_id", value: userId)
             .execute()
             .value
@@ -164,7 +164,7 @@ final class SubjectManager: ObservableObject {
     private func fetchSample() async throws -> SubjectEntry? {
         let rows: [SubjectRow] = try await supabase
             .from("subjects")
-            .select("*")
+            .select(SubjectRow.fields)
             .eq("subject_id", value: Self.sampleSubjectID)
             .execute()
             .value
@@ -417,6 +417,7 @@ struct SubjectInvite: Decodable, Equatable {
 
 /// A subjects row with the columns Subject does not carry.
 private struct SubjectRow: Decodable {
+    static let fields = "subject_id,name,age,gender,avatar_url,created_by_user_id,created_at,updated_at,timezone,is_demo"
     let subject: Subject
     let timezone: String?
     let isDemo: Bool

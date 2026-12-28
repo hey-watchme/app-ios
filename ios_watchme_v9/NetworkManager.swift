@@ -702,13 +702,11 @@ class NetworkManager: ObservableObject {
         return try JSONDecoder().decode(ResearchConsentState.self, from: data)
     }
 
-    /// Record the user's choice (PUT /account/research-consent). Turning it off deletes
-    /// the kept audio of this account.s subjects on the server.
-    func setResearchConsent(_ consented: Bool, source: String) async throws -> ResearchConsentState {
+    func withdrawResearchConsent() async throws -> ResearchConsentState {
         let body: [String: Any] = [
-            "consented": consented,
+            "consented": false,
             "policy_version": ResearchConsentInfo.policyVersion,
-            "source": source,
+            "source": "settings",
         ]
         let data = try await accountRequest(method: "PUT", path: "/account/research-consent",
                                             body: try JSONSerialization.data(withJSONObject: body))
@@ -766,4 +764,4 @@ class NetworkManager: ObservableObject {
         }
         return data
     }
-} 
+}

@@ -743,7 +743,7 @@ class UserAccountManager: ObservableObject {
     }
 
     // MARK: - サインアップ機能
-    func signUp(email: String, password: String, displayName: String = "", newsletter: Bool = false) async {
+    func signUp(email: String, password: String, displayName: String = "") async {
         await MainActor.run {
             isLoading = true
             authError = nil
@@ -758,7 +758,7 @@ class UserAccountManager: ObservableObject {
                 password: password,
                 data: [
                     "display_name": .string(displayName),
-                    "newsletter_subscription": .bool(newsletter)
+                    "newsletter_subscription": .bool(false)
                 ]
             )
 
@@ -783,7 +783,7 @@ class UserAccountManager: ObservableObject {
                     user_id: authResponse.user.id.uuidString,
                     name: displayName,
                     email: email,
-                    newsletter_subscription: newsletter,
+                    newsletter_subscription: false,
                     created_at: ISO8601DateFormatter().string(from: Date()),
                     auth_provider: "email"
                 )
@@ -1069,7 +1069,6 @@ class UserAccountManager: ObservableObject {
                 print("✅ プロファイル取得成功")
                 print("   - 名前: \(profile.name ?? "未設定")")
                 print("   - ステータス: \(profile.status ?? "未設定")")
-                print("   - ニュースレター: \(String(describing: profile.newsletter))")
                 print("   - user_id: \(profile.userId)")
             } else {
                 print("⚠️ プロファイルが見つかりません")
@@ -1135,53 +1134,6 @@ class UserAccountManager: ObservableObject {
         } catch {
             print("❌ ユーザー情報読み込みエラー: \(error)")
             return nil
-        }
-    }
-    
-    // MARK: - ユーザープロファイル更新
-    func updateUserProfile(newsletterSubscription: Bool? = nil) {
-        guard let currentUser = currentUser else {
-            print("❌ ログインしていません")
-            return
-        }
-        
-        print("📝 ユーザープロファイル更新開始: \(currentUser.id)")
-        
-        Task { @MainActor in
-            do {
-                struct ProfileUpdate: Codable {
-                    let newsletter_subscription: Bool?
-                    let updated_at: String
-                }
-                
-                let now = ISO8601DateFormatter().string(from: Date())
-                let profileUpdate = ProfileUpdate(
-                    newsletter_subscription: newsletterSubscription,
-                    updated_at: now
-                )
-                
-                // Supabase SDKの標準メソッドを使用
-                try await supabase
-                    .from("users")
-                    .update(profileUpdate)
-                    .eq("user_id", value: currentUser.id)
-                    .execute()
-                
-                print("✅ プロファイル更新成功")
-
-                // 更新後のプロファイルを再取得（auth.users.idを使用）
-                await self.fetchUserProfile(userId: currentUser.id)
-                
-            } catch {
-                print("❌ プロファイル更新エラー: \(error)")
-                self.authError = "プロファイルの更新に失敗しました: \(error.localizedDescription)"
-                
-                // PostgrestErrorの詳細を表示
-                if let dbError = error as? PostgrestError {
-                    print("   - コード: \(dbError.code ?? "不明")")
-                    print("   - メッセージ: \(dbError.message)")
-                }
-            }
         }
     }
     

@@ -473,6 +473,21 @@ class SupabaseDataManager: ObservableObject {
         }
     }
 
+    /// Match the existing recording key before conversion. A failed lookup must
+    /// not be treated as permission to overwrite an existing upload.
+    func existingImportDay(subjectId: String, date: Date) async throws -> String? {
+        let start = Date(timeIntervalSince1970: floor(date.timeIntervalSince1970))
+        let iso = ISO8601DateFormatter()
+        struct Row: Decodable { let local_date: String }
+        let rows: [Row] = try await supabase.from("spot_results")
+            .select("local_date")
+            .eq("subject_id", value: subjectId)
+            .gte("recorded_at", value: iso.string(from: start))
+            .lt("recorded_at", value: iso.string(from: start.addingTimeInterval(1)))
+            .limit(1).execute().value
+        return rows.first?.local_date
+    }
+
     /// Fetch all spot results for a specific day
     /// - Parameters:
     ///   - subjectId: 分析対象の ID
@@ -583,6 +598,7 @@ class SupabaseDataManager: ObservableObject {
                 let created_at: String?
                 let recorded_at: String?
                 let llm_model: String?
+                let profiler_status: String?
             }
 
             struct StageRow: Decodable {
@@ -596,7 +612,7 @@ class SupabaseDataManager: ObservableObject {
 
             let spotResultsQuery = supabase
                 .from("spot_results")
-                .select("subject_id, local_date, local_time, summary, behavior, emotion, vibe_score, rating, created_at, recorded_at, llm_model, profile_result")
+                .select("subject_id, local_date, local_time, summary, behavior, emotion, vibe_score, rating, created_at, recorded_at, llm_model, profiler_status, profile_result")
                 .eq("subject_id", value: subjectId)
                 .eq("local_date", value: dateString)
                 .order("local_time", ascending: true)
@@ -781,6 +797,7 @@ class SupabaseDataManager: ObservableObject {
                     metricsRaw: metricsMap[localTime],
                     readingRaw: readingMap[localTime],
                     vocalEmotionRaw: vocalEmotionMap[localTime],
+                    profilerStatus: result.profiler_status,
                     stages: stagesMap[localTime] ?? [],
                     recordedAt: result.recorded_at,
                     recordingRaw: recordingMap[localTime],
@@ -830,79 +847,24 @@ class SupabaseDataManager: ObservableObject {
         subjectId: String,
         name: String,
         age: Int?,
-        gender: String?,
-        cognitiveType: String?,
-        prefecture: String?,
-        city: String?,
-        notes: String?
+        gender: String?
     ) async throws {
-        print("👤 Updating subject: \(subjectId)")
-        print("📝 Update data: name=\(name), age=\(age?.description ?? "nil"), gender=\(gender ?? "nil"), cognitiveType=\(cognitiveType ?? "nil"), prefecture=\(prefecture ?? "nil"), city=\(city ?? "nil"), notes=\(notes ?? "nil")")
-
-        // Custom Encodable struct that includes nil values in JSON.
-        // avatar_url is deliberately absent: avatars are saved only by
-        // AvatarService, so a profile save can never overwrite or clear a photo.
-        struct SubjectUpdate: Encodable {
-            let name: String
-            let age: Int?
-            let gender: String?
-            let cognitive_type: String?
-            let prefecture: String?
-            let city: String?
-            let notes: String?
-            let updated_at: String
-
-            func encode(to encoder: Encoder) throws {
-                var container = encoder.container(keyedBy: CodingKeys.self)
-                try container.encode(name, forKey: .name)
-                try container.encode(age, forKey: .age)
-                try container.encode(gender, forKey: .gender)
-                try container.encode(cognitive_type, forKey: .cognitive_type)
-                try container.encode(prefecture, forKey: .prefecture)
-                try container.encode(city, forKey: .city)
-                try container.encode(notes, forKey: .notes)
-                try container.encode(updated_at, forKey: .updated_at)
-            }
-
-            enum CodingKeys: String, CodingKey {
-                case name
-                case age
-                case gender
-                case cognitive_type
-                case prefecture
-                case city
-                case notes
-                case updated_at
-            }
-        }
-
         let now = ISO8601DateFormatter().string(from: Date())
-        let subjectUpdate = SubjectUpdate(
+        let subjectUpdate = SubjectProfileUpdate(
             name: name,
             age: age,
             gender: gender,
-            cognitive_type: cognitiveType,
-            prefecture: prefecture,
-            city: city,
-            notes: notes,
             updated_at: now
         )
 
-        // Log the encoded JSON to see what's being sent
-        if let jsonData = try? JSONEncoder().encode(subjectUpdate),
-           let jsonString = String(data: jsonData, encoding: .utf8) {
-            print("📤 Sending JSON: \(jsonString)")
-        }
-
         let response = try await supabase
             .from("subjects")
-            .update(subjectUpdate)
+            .update(subjectUpdate, returning: .minimal)
             .eq("subject_id", value: subjectId)
             .execute()
 
         print("✅ Subject updated successfully: \(subjectId)")
         print("📊 Update response status: \(response.status)")
-        print("📊 Update response data: \(String(describing: response.data))")
     }
 
     /// Update subject avatar URL only
@@ -922,7 +884,7 @@ class SupabaseDataManager: ObservableObject {
 
         try await supabase
             .from("subjects")
-            .update(avatarUpdate)
+            .update(avatarUpdate, returning: .minimal)
             .eq("subject_id", value: subjectId)
             .execute()
 

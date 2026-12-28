@@ -62,7 +62,11 @@ struct SpotStage: Codable, Equatable, Identifiable {
 
     /// Status as the app should show it, with stale queued/running rows turned into failed.
     var effective: SpotStage {
-        guard status == "queued" || status == "running", let updated = Self.parse(updatedAt) else { return self }
+        guard status == "queued" || status == "running" else { return self }
+        guard let updated = Self.parse(updatedAt) else {
+            return SpotStage(stage: stage, status: "failed", payload: payload,
+                             error: "進捗の更新日時を確認できません", updatedAt: updatedAt)
+        }
         let limit = status == "running" ? Self.runningLimit : (Self.queuedLimitByStage[stage] ?? Self.queuedLimit)
         guard Date().timeIntervalSince(updated) > limit else { return self }
         return SpotStage(stage: stage, status: "failed", payload: payload,
@@ -78,6 +82,10 @@ struct SpotStage: Codable, Equatable, Identifiable {
 }
 
 extension Array where Element == SpotStage {
+    var hasPendingStatus: Bool {
+        contains { SpotStage.order.contains($0.stage) && ($0.status == "queued" || $0.status == "running") }
+    }
+
     /// True while any current stage is still queued or running (stale ones count as failed).
     var isInProgress: Bool {
         contains { stage in

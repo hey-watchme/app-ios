@@ -30,14 +30,22 @@ struct UserInfoView: View {
     @EnvironmentObject var dataManager: SupabaseDataManager
     @State private var showAccountSettings = false  // アカウント設定画面
     @State private var showSignUpPrompt = false  // sample mode: sign-up sheet
-    @State private var quota: RecordingQuota? = nil  // this month's recording time
+    @State private var quota: RecordingQuota?
+    @State private var loadingQuota = true
+    @State private var quotaAttempt = 0
     @EnvironmentObject var subjectManager: SubjectManager
     @Environment(\.dismiss) private var dismiss
     
     var body: some View {
         ZStack {
             Color.darkBase.ignoresSafeArea()
-                .task { quota = await RecordingQuota.fetch() }
+                .task(id: quotaAttempt) {
+                    loadingQuota = true
+                    let result = await RecordingQuota.fetch()
+                    guard !Task.isCancelled else { return }
+                    quota = result
+                    loadingQuota = false
+                }
             
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 0) {
@@ -173,48 +181,9 @@ struct UserInfoView: View {
                             let emailColor: Color = (displayEmail == "未設定") ? Color(white: 0.56) : .primary
                             InfoListRow(label: "メールアドレス", value: displayEmail, valueColor: emailColor)
 
-                            // ニュースレター配信設定
                             if let profile = user.profile {
-                                // ニュースレター設定切り替え（匿名ユーザーは無効化）
-                                VStack(spacing: 0) {
-                                    HStack {
-                                        Text("ニュースレター配信")
-                                            .font(.subheadline)
-                                            .foregroundColor(Color(white: 0.56))
-
-                                        Spacer()
-
-                                        if let newsletter = profile.newsletter {
-                                            Toggle("", isOn: Binding(
-                                                get: { newsletter },
-                                                set: { newValue in
-                                                    userAccountManager.updateUserProfile(newsletterSubscription: newValue)
-                                                }
-                                            ))
-                                            .labelsHidden()
-                                            .disabled(userAccountManager.isAnonymousUser)
-                                        } else {
-                                            // 未設定の場合はデフォルトでfalse
-                                            Toggle("", isOn: Binding(
-                                                get: { false },
-                                                set: { newValue in
-                                                    userAccountManager.updateUserProfile(newsletterSubscription: newValue)
-                                                }
-                                            ))
-                                            .labelsHidden()
-                                            .disabled(userAccountManager.isAnonymousUser)
-                                        }
-                                    }
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 12)
-
-                                    Divider()
-                                        .background(Color(.separator))
-                                }
-
-                                // 研究への協力（オプトイン。ゲストには出さない）
                                 if !isAnonymous {
-                                    ResearchConsentRow(store: ResearchConsentStore.shared)
+                                    ResearchConsentRow(userID: user.id)
                                     AudioKeepRow(store: AudioKeepStore.shared)
                                 }
 
@@ -232,26 +201,6 @@ struct UserInfoView: View {
                             InfoListRow(label: "名前", value: "未設定", valueColor: Color(white: 0.56))
                             InfoListRow(label: "メールアドレス", value: "未設定", valueColor: Color(white: 0.56))
 
-                            // ニュースレター配信（無効化されたトグル）
-                            VStack(spacing: 0) {
-                                HStack {
-                                    Text("ニュースレター配信")
-                                        .font(.subheadline)
-                                        .foregroundColor(Color(white: 0.56))
-
-                                    Spacer()
-
-                                    Toggle("", isOn: .constant(false))
-                                        .labelsHidden()
-                                        .disabled(true)
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 12)
-
-                                Divider()
-                                    .background(Color(.separator))
-                            }
-
                             InfoListRow(label: "会員登録日", value: "未設定", valueColor: Color(white: 0.56))
                             InfoListRow(label: "ユーザーID", value: "未設定", showDivider: false, valueColor: Color(white: 0.56))
                         }
@@ -266,8 +215,12 @@ struct UserInfoView: View {
                                 if quota.renews {
                                     InfoListRow(label: "次回更新日", value: quota.renewsOn)
                                 }
-                            } else {
+                            } else if loadingQuota {
                                 InfoListRow(label: "録音時間", value: "読み込み中…", valueColor: Color(white: 0.56))
+                            } else {
+                                InfoListRow(label: "録音時間", value: "残り時間を取得できませんでした")
+                                Button("残り時間を再確認") { quotaAttempt += 1 }
+                                    .padding(.vertical, 12)
                             }
                             InfoListRow(label: "1 回の録音の上限", value: "\(RecordingLimits.maxMinutes)分", showDivider: false)
                         }
@@ -333,25 +286,6 @@ struct UserInfoView: View {
     
 }
 
-
-// MARK: - アバタービュー
-
-// MARK: - ヘルパー関数
-private func getNewsletterStatus(_ newsletter: Bool?) -> String {
-    if let newsletter = newsletter {
-        return newsletter ? "ON" : "OFF"
-    } else {
-        return "未設定"
-    }
-}
-
-private func getNewsletterStatusColor(_ newsletter: Bool?) -> Color {
-    if let newsletter = newsletter {
-        return newsletter ? Color.safeColor("SuccessColor") : .secondary
-    } else {
-        return Color.safeColor("WarningColor")
-    }
-}
 
 private func formatDate(_ dateString: String) -> String {
     let isoWithFraction = ISO8601DateFormatter()

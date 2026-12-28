@@ -12,7 +12,7 @@ import SwiftUI
 
 /// What the activity card says. One line that changes as a recording is sent and analysed,
 /// stops at "done" until it is seen, and disappears when there is nothing to tell.
-enum ActivityBanner: Equatable {
+enum ActivityBanner: Hashable {
     /// Chunks are still on the phone, waiting to be sent.
     case sending(left: Int)
     /// A recording is being analysed; `stage` is the step it is on.
@@ -202,7 +202,7 @@ struct ActivityBannerView: View {
         case .sending: return "送信中"
         case .analysing: return "分析中"
         case .recordingDone: return "分析完了"
-        case .recordingFailed: return "分析の一部ができませんでした"
+        case .recordingFailed: return "分析エラー"
         case .dayUpdated(_, let label, _): return "\(label)を更新"
         }
     }
@@ -474,5 +474,83 @@ struct HomeDigestCard: View {
             }
         }
         return ""
+    }
+}
+
+/// Persistent entry point for imports even when the recording day is years away.
+struct ImportedRecordingNotice: View {
+    let notice: ImportNotice
+    let block: DashboardTimeBlock?
+    let sending: Bool
+    let open: (DashboardTimeBlock) -> Void
+    @EnvironmentObject private var dataManager: SupabaseDataManager
+    @EnvironmentObject private var subjectManager: SubjectManager
+    @EnvironmentObject private var accountManager: UserAccountManager
+    @State private var loading = false
+
+    @State private var fetched: DashboardTimeBlock?
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var result: DashboardTimeBlock? { block ?? fetched }
+    private var status: ImportAnalysisState { result?.importAnalysisState ?? .preparing }
+
+    private var title: String {
+        if loading { return "分析状況を確認中" }
+        if sending { return "送信待ち" }
+        return status.rawValue
+    }
+
+    var body: some View {
+        Button {
+            Task { await showDetail() }
+        } label: {
+            NoticeCard(title: title, subtitle: notice.label, border: Color.accentTeal.opacity(0.4)) {
+                if loading || sending || status.isPending {
+                    ProgressView().tint(.accentTeal)
+                } else {
+                    Image(systemName: "waveform").foregroundColor(.accentTeal)
+                }
+            } trailing: { NoticeChevron() }
+        }
+        .buttonStyle(.plain)
+        .disabled(loading)
+        // Older imports may be absent from both days loaded by the dashboard.
+        .task(id: scenePhase == .active && !sending && block == nil) {
+            guard scenePhase == .active, !sending, block == nil else { return }
+            while !Task.isCancelled && status.isPending {
+                if !loading, let fresh = await fetchResult(), !Task.isCancelled {
+                    fetched = fresh
+                    if !fresh.importAnalysisState.isPending { return }
+                }
+                do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
+            }
+        }
+    }
+
+    @MainActor private func fetchResult() async -> DashboardTimeBlock? {
+        let results = await dataManager.fetchDashboardTimeBlocks(
+            subjectId: notice.subject, localDate: notice.day, timezone: TimeZone(identifier: notice.timezoneID))
+        guard !Task.isCancelled, notice.account == accountManager.effectiveUserId,
+              notice.subject == subjectManager.selectedSubjectID,
+              ImportNotices.shared.entries.contains(notice) else { return nil }
+        return results.first { notice.matches(subject: $0.subjectId, recordedAt: $0.recordedAt) }
+    }
+
+    @MainActor private func showDetail() async {
+        if let result, !status.isPending {
+            open(result)
+            return
+        }
+        loading = true
+        defer { loading = false }
+        let fresh = await fetchResult()
+        guard notice.account == accountManager.effectiveUserId, notice.subject == subjectManager.selectedSubjectID,
+              ImportNotices.shared.entries.contains(notice) else { return }
+        if let detail = fresh ?? result {
+            if block == nil { fetched = detail }
+            open(detail)
+        } else {
+            ToastManager.shared.showInfo(title: "分析結果をまだ表示できません", subtitle: "しばらくしてからもう一度お試しください。")
+        }
     }
 }

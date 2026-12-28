@@ -75,6 +75,10 @@ struct FullScreenRecordingView: View {
                         .font(.footnote)
                         .foregroundColor(.white.opacity(0.7))
                         .padding(.top, 6)
+                } else if store.isStarting {
+                    Text("録音を準備しています…")
+                        .font(.title3)
+                        .foregroundColor(.white)
                 }
 
                 if let quota = store.state.quota, !quota.isUnlimited {
@@ -141,6 +145,7 @@ struct FullScreenRecordingView: View {
                                 .multilineTextAlignment(.center)
                                 .padding(.horizontal, 8)
                         }
+                        .disabled(store.isStarting)
                         .padding(.horizontal, 24)
                         .transition(.scale.combined(with: .opacity))
                     }
@@ -148,6 +153,7 @@ struct FullScreenRecordingView: View {
                     // 録音制御ボタン
                     RecordingButton(
                         isRecording: store.state.isRecording,
+                        isStarting: store.isStarting,
                         action: handleRecordingButtonTapped
                     )
                 }
@@ -158,7 +164,10 @@ struct FullScreenRecordingView: View {
             VStack {
                 HStack {
                     Spacer()
-                    CloseButton(circled: true) { dismiss() }
+                    CloseButton(circled: true) {
+                        store.cancelRecordingStart()
+                        dismiss()
+                    }
                         .padding(16)
                 }
                 Spacer()
@@ -176,6 +185,7 @@ struct FullScreenRecordingView: View {
             }
         }
         .onDisappear {
+            store.cancelRecordingStart()
             // 音声モニタリング停止
             audioMonitor.stopFollowing()
             audioMonitor.stopMonitoring()
@@ -246,32 +256,7 @@ struct FullScreenRecordingView: View {
                 return
             }
 
-            // No subject yet: make an unnamed one (名称未設定) and record to it.
-            if subjectManager.selectedSubjectID == nil {
-                Task { await createSubjectAndRecord() }
-                return
-            }
-
-            // 録音開始
-            Task {
-                await store.startRecording()
-            }
-        }
-    }
-
-    private func createSubjectAndRecord() async {
-        guard let userId = userAccountManager.effectiveUserId else {
-            store.presentError("ユーザー情報が取得できないため、録音を始められませんでした")
-            return
-        }
-        do {
-            let subjectId = try await subjectManager.createSubject()
-            await subjectManager.loadSubjects(for: userId)
-            await MainActor.run { subjectManager.selectSubject(subjectId) }
-            await store.startRecording()
-        } catch {
-            print("❌ Subject creation failed: \(error)")
-            store.presentError("分析対象を用意できませんでした: \(error.localizedDescription)")
+            store.startRecording()
         }
     }
 
@@ -465,6 +450,7 @@ struct ErrorMessageView: View {
 /// 録音ボタン（0.8倍に縮小）
 struct RecordingButton: View {
     let isRecording: Bool
+    let isStarting: Bool
     let action: () -> Void
 
     var body: some View {
@@ -476,7 +462,9 @@ struct RecordingButton: View {
                     .frame(width: 80, height: 80)
 
                 // 内側のボタン
-                if isRecording {
+                if isStarting {
+                    ProgressView().tint(.white).controlSize(.large)
+                } else if isRecording {
                     // 停止ボタン（四角、0.8倍）
                     RoundedRectangle(cornerRadius: 6.4)
                         .fill(Color.white)
@@ -489,6 +477,8 @@ struct RecordingButton: View {
                 }
             }
         }
+        .disabled(isStarting)
+        .accessibilityLabel(isStarting ? "録音を準備中" : (isRecording ? "録音を停止" : "録音を開始"))
         .scaleEffect(isRecording ? 0.9 : 1.0)
         .animation(.spring(response: 0.3), value: isRecording)
     }

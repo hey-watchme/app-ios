@@ -30,7 +30,8 @@ struct AboutAppView: View {
                                 .fontWeight(.bold)
                                 .foregroundColor(.primary)
 
-                            Text("バージョン 9.21.0")
+                            Text("バージョン \(UserInfoView.appVersion)")
+                                .multilineTextAlignment(.center)
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
                         }
@@ -45,9 +46,9 @@ struct AboutAppView: View {
                                     .foregroundColor(.primary)
 
                                 Text("""
-                                WatchMeは、音声の言語的情報に加えて、韻律的情報（声の抑揚・テンポ・間など）を分析し、心理状態や発達特性を可視化して課題解決に役立てるサポートツールです。
+                                WatchMeは、日常の会話を録音し、声の調子や会話の流れをあとから振り返るためのアプリです。
 
-                                WatchMeはデバイスを使った自動音声記録を活用したサポートツールですが、アプリ単体でもデバイスのマイク、カメラロールの動画、またはデバイスに保存された他の音声ファイルを使用して録音・分析できます。ぜひ機能をお試しください。
+                                iPhoneのマイクで録音したり、写真やファイルから音声を取り込んだりできます。分析結果は振り返りの参考情報です。医療上の診断や治療を目的としません。
                                 """)
                                     .font(.body)
                                     .foregroundColor(.primary)
@@ -64,7 +65,7 @@ struct AboutAppView: View {
 
                                 VStack(alignment: .leading, spacing: 12) {
                                     FeatureRow(icon: "waveform", title: "アプリ単体での録音・分析", description: "端末マイク・カメラロール動画・端末内音声ファイルに対応")
-                                    FeatureRow(icon: "brain", title: "AI感情分析", description: "最新のAI技術で感情を分析")
+                                    FeatureRow(icon: "waveform.circle", title: "会話の振り返り", description: "AIが会話の場面ややりとりを整理")
                                     FeatureRow(icon: "chart.line.uptrend.xyaxis", title: "データ可視化", description: "感情や行動をグラフで表示")
                                     FeatureRow(icon: "shield.fill", title: "プライバシー保護", description: "データは安全に暗号化して保存")
                                 }

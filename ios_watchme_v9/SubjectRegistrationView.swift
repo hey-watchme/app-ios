@@ -13,9 +13,6 @@ struct SubjectRegistrationView: View {
         let name: String?
         let age: String?
         let gender: String?
-        let prefecture: String?
-        let city: String?
-        let notes: String?
     }
 
     @EnvironmentObject var dataManager: SupabaseDataManager
@@ -35,10 +32,6 @@ struct SubjectRegistrationView: View {
     @State private var name: String = ""
     @State private var age: String = ""
     @State private var gender: String = ""
-    @State private var cognitiveType: String = ""
-    @State private var prefecture: String = ""
-    @State private var city: String = ""
-    @State private var notes: String = ""
     @State private var currentAvatarUrl: String? = nil // アバターURL（アップロード後の即時更新用）
     /// What the analysis reads as context: names, birth date, concerns, the home, this account
     @StateObject private var context = SubjectContextForm()
@@ -57,32 +50,15 @@ struct SubjectRegistrationView: View {
     // Gender options
     private let genderOptions = ["男性", "女性", "その他", "回答しない"]
 
-    // Prefecture options (47 prefectures of Japan)
-    private let prefectureOptions = [
-        "北海道", "青森県", "岩手県", "宮城県", "秋田県", "山形県", "福島県",
-        "茨城県", "栃木県", "群馬県", "埼玉県", "千葉県", "東京都", "神奈川県",
-        "新潟県", "富山県", "石川県", "福井県", "山梨県", "長野県", "岐阜県",
-        "静岡県", "愛知県", "三重県", "滋賀県", "京都府", "大阪府", "兵庫県",
-        "奈良県", "和歌山県", "鳥取県", "島根県", "岡山県", "広島県", "山口県",
-        "徳島県", "香川県", "愛媛県", "高知県", "福岡県", "佐賀県", "長崎県",
-        "熊本県", "大分県", "宮崎県", "鹿児島県", "沖縄県"
-    ]
-
     // Computed property: check if form has unsaved changes
     private var formHasChanges: Bool {
         guard let subject = editingSubject else { return false }
 
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedCity = city.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedNotes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
 
         return trimmedName != (subject.name ?? "") ||
                age != (subject.age != nil ? String(subject.age!) : "") ||
                gender != (subject.gender ?? "") ||
-               cognitiveType != (subject.cognitiveType ?? "") ||
-               prefecture != (subject.prefecture ?? "") ||
-               trimmedCity != (subject.city ?? "") ||
-               trimmedNotes != (subject.notes ?? "") ||
                currentAvatarUrl != subject.avatarUrl ||
                context.hasChanges
     }
@@ -118,9 +94,6 @@ struct SubjectRegistrationView: View {
 
                     // 基本情報
                     basicInfoSection
-
-                    // 特性・診断
-                    notesSection
 
                     // Concerns, the people at home, the home, and who this account is
                     SubjectContextSections(form: context, canEditSubject: !isViewOnly)
@@ -360,107 +333,6 @@ struct SubjectRegistrationView: View {
                     }
                     .disabled(isViewOnly)
                 }
-
-                // Cognitive Type (optional) - 一旦非表示
-                // VStack(alignment: .leading, spacing: 8) {
-                //     Text("タイプ")
-                //         .font(.subheadline)
-                //         .fontWeight(.medium)
-                //         .frame(maxWidth: .infinity, alignment: .leading)
-                //
-                //     Menu {
-                //         Button("選択しない") {
-                //             cognitiveType = ""
-                //         }
-                //
-                //         ForEach(CognitiveTypeOption.allCases) { option in
-                //             Button(option.displayName) {
-                //                 cognitiveType = option.rawValue
-                //             }
-                //         }
-                //     } label: {
-                //         HStack {
-                //             if cognitiveType.isEmpty {
-                //                 Text("選択してください")
-                //                     .foregroundColor(.secondary)
-                //             } else if let selectedType = CognitiveTypeOption.allCases.first(where: { $0.rawValue == cognitiveType }) {
-                //                 Text(selectedType.displayName)
-                //                     .foregroundColor(.primary)
-                //             }
-                //             Spacer()
-                //             Image(systemName: "chevron.down")
-                //                 .foregroundColor(.secondary)
-                //         }
-                //         .padding(.horizontal, 12)
-                //         .padding(.vertical, 8)
-                //         .background(Color(.systemGray6))
-                //         .cornerRadius(8)
-                //     }
-                //     .disabled(isViewOnly)
-                // }
-
-                // Prefecture (optional)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("都道府県")
-                        .font(.subheadline)
-                        .fontWeight(.medium)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Menu {
-                        Button("選択しない") {
-                            prefecture = ""
-                        }
-
-                        ForEach(prefectureOptions, id: \.self) { option in
-                            Button(option) {
-                                prefecture = option
-                            }
-                        }
-                    } label: {
-                        HStack {
-                            Text(prefecture.isEmpty ? "選択してください" : prefecture)
-                                .foregroundColor(prefecture.isEmpty ? .secondary : .primary)
-                            Spacer()
-                            Image(systemName: "chevron.down")
-                                .foregroundColor(.secondary)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color(.systemGray6))
-                        .cornerRadius(8)
-                    }
-                    .disabled(isViewOnly)
-                }
-
-                // City (optional)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("市区町村")
-                        .font(.subheadline)
-                        .fontWeight(.medium)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    AppTextField("例：横浜市", text: $city)
-                        .disabled(isViewOnly)
-                }
-            }
-        }
-    }
-
-    // MARK: - Notes Section
-    private var notesSection: some View {
-        VStack(spacing: 16) {
-            Text("特性・診断")
-                .font(.headline)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("性格や好きなこと、行動の特徴、診断があれば書いてください。行動の読み方の手がかりになります")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-
-                AppTextField("例：好きなこと、苦手なこと、気をつけていること", text: $notes, axis: .vertical)
-                    .lineLimit(3...6)
-                    .disabled(isViewOnly)
             }
         }
     }
@@ -497,19 +369,10 @@ struct SubjectRegistrationView: View {
     // MARK: - Data Loading
     private func loadEditingData() {
         if let subject = editingSubject {
-            print("📖 Loading editing data for subject: \(subject.subjectId)")
-            print("📖 Current subject data: name=\(subject.name ?? "nil"), age=\(subject.age?.description ?? "nil"), gender=\(subject.gender ?? "nil"), prefecture=\(subject.prefecture ?? "nil"), city=\(subject.city ?? "nil"), notes=\(subject.notes ?? "nil")")
-
             name = subject.name ?? ""
             age = subject.age != nil ? String(subject.age!) : ""
             gender = subject.gender ?? ""
-            cognitiveType = subject.cognitiveType ?? ""
-            prefecture = subject.prefecture ?? ""
-            city = subject.city ?? ""
-            notes = subject.notes ?? ""
             currentAvatarUrl = subject.avatarUrl // Initialize with existing avatar URL
-
-            print("📖 Form initialized: name=\(name), age=\(age), gender=\(gender), cognitiveType=\(cognitiveType), prefecture=\(prefecture), city=\(city), notes=\(notes)")
         }
     }
 
@@ -530,22 +393,6 @@ struct SubjectRegistrationView: View {
 
         if gender.isEmpty, let initialGender = initialValues.gender, !initialGender.isEmpty {
             gender = initialGender
-        }
-
-        if prefecture.isEmpty, let initialPrefecture = initialValues.prefecture, !initialPrefecture.isEmpty {
-            prefecture = initialPrefecture
-        }
-
-        if city.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           let initialCity = initialValues.city?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !initialCity.isEmpty {
-            city = initialCity
-        }
-
-        if notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           let initialNotes = initialValues.notes?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !initialNotes.isEmpty {
-            notes = initialNotes
         }
 
         didApplyInitialValues = true
@@ -594,11 +441,7 @@ struct SubjectRegistrationView: View {
                 subjectId: subjectId,
                 name: trimmedName,
                 age: ageInt,
-                gender: gender.isEmpty ? nil : gender,
-                cognitiveType: cognitiveType.isEmpty ? nil : cognitiveType,
-                prefecture: prefecture.isEmpty ? nil : prefecture,
-                city: city.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : city.trimmingCharacters(in: .whitespacesAndNewlines),
-                notes: notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : notes.trimmingCharacters(in: .whitespacesAndNewlines)
+                gender: gender.isEmpty ? nil : gender
             )
             _ = currentUser
             try await context.save(subjectId: subjectId, canEditSubject: true)
@@ -654,11 +497,7 @@ struct SubjectRegistrationView: View {
                 subjectId: subject.subjectId,
                 name: trimmedName,
                 age: ageInt,
-                gender: gender.isEmpty ? nil : gender,
-                cognitiveType: cognitiveType.isEmpty ? nil : cognitiveType,
-                prefecture: prefecture.isEmpty ? nil : prefecture,
-                city: city.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : city.trimmingCharacters(in: .whitespacesAndNewlines),
-                notes: notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : notes.trimmingCharacters(in: .whitespacesAndNewlines)
+                gender: gender.isEmpty ? nil : gender
             )
 
             try await context.save(subjectId: subject.subjectId, canEditSubject: true)
@@ -668,7 +507,6 @@ struct SubjectRegistrationView: View {
                 await subjectManager.loadSubjects(for: userId)
             }
 
-            print("✅ Subject update completed - name: \(trimmedName), age: \(ageInt?.description ?? "nil"), gender: \(gender.isEmpty ? "nil" : gender), notes: \(notes.isEmpty ? "nil" : notes)")
 
             await MainActor.run {
                 isLoading = false
