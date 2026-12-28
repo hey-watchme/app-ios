@@ -30,6 +30,9 @@ struct SpotDetailView: View {
     @StateObject private var eventsStore = SpotEventsStore()
     @StateObject private var segmentsStore = SpotSegmentsStore()
     @State private var heardPeople: [HeardPerson] = []
+    @State private var askingWho: HeardPerson?
+    /// Counts the names given on this screen, to read the people again
+    @State private var namesGiven = 0
     /// The data section is folded until asked for.
     @State private var showsData = false
     /// Whether the user saved this recording (spot_bookmarks); nil until known or when it cannot be saved.
@@ -41,6 +44,10 @@ struct SpotDetailView: View {
     @State private var showsConversationMetrics = false
     @State private var confirmsDelete = false
     @State private var isDeleting = false
+
+    private var canName: Bool {
+        subjectManager.selectedEntry.map { $0.canEditSubject && $0.subjectId == spotData.subjectId } ?? false
+    }
 
     private let rawPreviewCharacterLimit = 4_000
     private let rawLargeContentThreshold = 12_000
@@ -120,8 +127,8 @@ struct SpotDetailView: View {
 
                     // Who the analysis heard in this recording, with their voices (how the app heard it)
                     if let recordedAt = spotData.recordedAt, segmentsStore.run != nil {
-                        PeopleHeardCard(people: heardPeople)
-                            .task(id: "\(recordedAt)-\(segmentsStore.segments.count)") {
+                        PeopleHeardCard(people: heardPeople, onAsk: canName ? { askingWho = $0 } : nil)
+                            .task(id: "\(recordedAt)-\(segmentsStore.segments.count)-\(namesGiven)") {
                                 heardPeople = await DaySegmentsStore.people(
                                     subjectId: spotData.subjectId, recordedAt: recordedAt,
                                     version: segmentsStore.run?.version, fallback: segmentsStore.segments.map(\.who))
@@ -172,6 +179,21 @@ struct SpotDetailView: View {
                         dismiss()
                     }
                     .foregroundColor(.accentTeal)
+                }
+            }
+            .fullScreenCover(item: $askingWho) { person in
+                if let subject = subjectManager.selectedSubject, let recordedAt = spotData.recordedAt {
+                    HeardPersonQuestionView(
+                        person: person, heard: heardPeople,
+                        lines: Array(segmentsStore.segments.filter { $0.isVoice && $0.who == person.name && !($0.said_text ?? $0.text ?? "").isEmpty }.prefix(3)),
+                        subject: subject, recordedAt: recordedAt
+                    ) {
+                        Task {
+                            await segmentsStore.load(subjectId: spotData.subjectId, recordedAt: recordedAt, again: true)
+                            namesGiven += 1
+                        }
+                    }
+                    .environmentObject(userAccountManager)
                 }
             }
             .sheet(item: $webReport) { url in

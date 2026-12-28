@@ -62,7 +62,7 @@ struct SimpleDashboardView: View {
             FirstRecordingView(onRecord: onRecord)
         } else {
             DayContentView(subjectId: subjectManager.selectedSubjectID, localDate: localDate,
-                           summary: dashboardSummary, blocks: timeBlocks,
+                           summary: dashboardSummary, blocks: timeBlocks, upcoming: today && canRecordHere,
                            onOpenSpot: { selectedSpotForDetail = $0 })
         }
     }
@@ -175,7 +175,7 @@ struct SimpleDashboardView: View {
     }
 
     private var activityBanners: [ActivityBanner] {
-        let unsent = recordingStore.state.isRecording ? 0 : recordingStore.state.pending.filter { $0.state != .blocked }.count
+        let unsent = recordingStore.unsentForCard
         _ = lastProgressCheck
         let pinned = unreadImports
         let blocks = (timeBlocks + otherDayBlocks).filter { block in

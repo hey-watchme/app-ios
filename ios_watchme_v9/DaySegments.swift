@@ -123,6 +123,17 @@ final class DaySegmentsStore: ObservableObject {
     }
 }
 
+extension DaySegmentsStore.Row {
+    var isEvent: Bool { (mood ?? "neutral") != "neutral" || !(vocal ?? []).isEmpty || !(body ?? []).isEmpty }
+    var isExchange: Bool { (mood ?? "neutral") != "neutral" && !(to_whom ?? "").isEmpty }
+}
+
+extension DaySegmentsStore {
+    /// Whether the day's cards below have anything to list
+    var hasEvents: Bool { rows.contains(where: \.isEvent) }
+    var hasExchanges: Bool { rows.contains(where: \.isExchange) }
+}
+
 // MARK: - What happened
 
 /// The day's kinds of exchange and the sounds, counted segment by segment exactly as the timeline holds them
@@ -304,6 +315,14 @@ struct HomeWhoToWhomCard: View {
 struct PeopleHeardCard: View {
     let people: [HeardPerson]
     var subtitle: String? = nil
+    /// Ask who a voice without a name was: in a recording, for someone who can edit the subject
+    var onAsk: ((HeardPerson) -> Void)? = nil
+    /// Where it cannot be asked (a day holds several recordings, and "A" need not be the same person in each)
+    var askElsewhere = false
+
+    static func isUnnamed(_ person: HeardPerson) -> Bool {
+        person.listed == false && person.key != "unknown" && (person.segments ?? 0) > 0
+    }
 
     var body: some View {
         if !people.isEmpty {
@@ -339,6 +358,19 @@ struct PeopleHeardCard: View {
                                     .foregroundColor(Color(white: 0.6))
                                     .fixedSize(horizontal: false, vertical: true)
                             }
+                            if let onAsk, Self.isUnnamed(person) {
+                                Button { onAsk(person) } label: {
+                                    HStack(spacing: 4) {
+                                        Text("この人はどなたですか？")
+                                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold))
+                                    }
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(.accentTeal)
+                                    .frame(minHeight: 36)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                         Spacer()
                         if let n = person.segments {
@@ -347,6 +379,11 @@ struct PeopleHeardCard: View {
                                 .foregroundColor(.white)
                         }
                     }
+                }
+                if askElsewhere, people.contains(where: Self.isUnnamed) {
+                    Text("名前の分からない人がどなたかは、録音を開くと教えられます。")
+                        .font(.system(size: 12)).foregroundColor(Color(white: 0.5))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .detailCard()

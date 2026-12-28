@@ -17,6 +17,9 @@ struct DayContentView: View {
     let localDate: String
     let summary: DashboardSummary?
     let blocks: [DashboardTimeBlock]
+    /// Today, for someone who can record: what has nothing yet is shown as what will come (UpcomingCards.swift).
+    /// A past day stays as it is; nothing more is coming there.
+    var upcoming = false
     let onOpenSpot: (DashboardTimeBlock) -> Void
 
     @StateObject private var daySegments = DaySegmentsStore()
@@ -36,12 +39,15 @@ struct DayContentView: View {
 
             // The picture: each recording, newest first
             if blocks.isEmpty && summary == nil {
-                Text("この日の録音はありません。")
+                Text(upcoming ? "今日の録音はまだありません。" : "この日の録音はありません。")
                     .font(.system(size: 13))
                     .foregroundColor(Color(white: 0.5))
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .detailCard()
+                if upcoming {
+                    ForEach(UpcomingCard.allCases, id: \.self) { UpcomingCardView(card: $0) }
+                }
             } else {
                 ForEach(blocks.reversed()) { block in
                     HomeRecordingCard(block: block) { onOpenSpot(block) }
@@ -54,12 +60,20 @@ struct DayContentView: View {
             if let subjectId {
                 VStack(spacing: 16) {
                     if daySegments.loaded {
+                        let coming = upcoming && !(blocks.isEmpty && summary == nil)
                         HomeEventRankingCard(store: daySegments)
+                        if coming && !daySegments.hasEvents { UpcomingCardView(card: .events) }
                         HomeWhoToWhomCard(store: daySegments)
-                        PeopleHeardCard(people: daySegments.people, subtitle: "\(daySegments.recordings)件の録音から")
+                        if coming && !daySegments.hasExchanges { UpcomingCardView(card: .communication) }
+                        PeopleHeardCard(people: daySegments.people, subtitle: "\(daySegments.recordings)件の録音から",
+                                        askElsewhere: upcoming)
+                        if coming && daySegments.people.isEmpty { UpcomingCardView(card: .people) }
                     } else if !blocks.isEmpty {
                         DayCardsSkeleton()
                     }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .heardPersonNamed)) { _ in
+                    Task { await daySegments.load(subjectId: subjectId, localDate: localDate) }
                 }
                 .task(id: "\(subjectId)-\(localDate)-\(refreshKey)") {
                     await daySegments.load(subjectId: subjectId, localDate: localDate)

@@ -15,6 +15,8 @@ enum ProfileQuestion: String, CaseIterable, Identifiable {
     case relation, name, birthDate, gender, concerns
     // About the one who records, asked another time and only when they are not the subject
     case myRole, myCalled, myDevice
+    // Who else may be heard: last, another time again
+    case people
 
     static let aboutSubject: [ProfileQuestion] = [.relation, .name, .birthDate, .gender, .concerns]
     static let aboutMe: [ProfileQuestion] = [.myRole, .myCalled, .myDevice]
@@ -34,6 +36,7 @@ enum ProfileQuestion: String, CaseIterable, Identifiable {
         case .myRole: return state.relation == "partner" ? "あなたは、\(who)の…" : "あなたは、\(who)のお父さんですか？お母さんですか？"
         case .myCalled: return "\(who)から、ふだん何と呼ばれていますか？"
         case .myDevice: return "この iPhone は、おもにあなたが使っていますか？"
+        case .people: return state.relation == "self" ? "ご家族や、よく話す人を教えてください" : "\(name.isEmpty ? "" : "\(name)さんの")ご家族や、よく一緒にいる人を教えてください"
         }
     }
 
@@ -44,6 +47,7 @@ enum ProfileQuestion: String, CaseIterable, Identifiable {
                 : "保護者の方だと伺いました。会話の相手が誰かを読み取る手がかりになります"
         case .myCalled: return "録音の中で呼ばれたとき、あなたのことだと分かります"
         case .myDevice: return "録音した人が分かると、誰と誰の会話かを読み取りやすくなります"
+        case .people: return "きょうだい・祖父母・友達など、録音に登場しそうな人です。食事や遊びの場面で、誰の声かを聞き分けやすくなります"
         case .relation: return "録音して、様子を知りたい人のことです"
         case .name: return "ふだんの呼び名でも構いません"
         case .birthDate: return "年齢に合わせて録音を読み取る手がかりになります"
@@ -79,6 +83,7 @@ struct ProfileState: Equatable {
     var called: String?
     var placeId: String?
     var ownDevice: Bool?
+    var people: [PlacePerson]?
 
     var trimmedName: String { (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -93,6 +98,7 @@ struct ProfileState: Equatable {
         case .myRole: return relation == "guardian" || relation == "partner" ? nil : relation
         case .myCalled: return called
         case .myDevice: return ownDevice.map { $0 ? "yes" : "no" }
+        case .people: return (people ?? []).isEmpty ? nil : "\(people?.count ?? 0)"
         }
     }
 
@@ -106,6 +112,7 @@ struct ProfileState: Equatable {
         case .myRole: relation = value
         case .myCalled: called = value
         case .myDevice: ownDevice = value == "yes"
+        case .people: break   // each person is added on their own
         }
     }
 
@@ -115,8 +122,9 @@ struct ProfileState: Equatable {
         }
         let subject = ProfileQuestion.aboutSubject.filter(isOpen)
         // The subject first. Then the one who records, when it is known who they are to the subject.
-        if !subject.isEmpty || (relation ?? "").isEmpty || relation == "self" { return subject }
-        return ProfileQuestion.aboutMe.filter(isOpen)
+        if !subject.isEmpty { return subject }
+        let me = (relation ?? "").isEmpty || relation == "self" ? [] : ProfileQuestion.aboutMe.filter(isOpen)
+        return me.isEmpty ? [.people].filter(isOpen) : me
     }
 }
 
@@ -167,9 +175,10 @@ enum ProfileQuestionService {
                 .select("relation, called, place_id, own_device").eq("subject_id", value: subjectId)
                 .eq("user_id", value: userId).execute().value
             guard let subject = subjects.first, let me = members.first else { return nil }
+            let people = try await KnownPeopleService.people(subjectId: subjectId, placeId: me.place_id)
             return ProfileState(relation: me.relation, name: subject.name, birthDate: subject.birth_date,
                                 gender: subject.gender, concerns: subject.concerns, called: me.called, placeId: me.place_id,
-                                ownDevice: me.own_device)
+                                ownDevice: me.own_device, people: people)
         } catch {
             print("❌ [ProfileQuestions] could not read: \(error)")
             return nil
@@ -179,7 +188,7 @@ enum ProfileQuestionService {
     /// The columns one answer writes: only its own, so nothing entered elsewhere is overwritten.
     static func columns(_ question: ProfileQuestion, _ value: String) -> [String: AnyJSON] {
         switch question {
-        case .relation, .myRole, .myCalled, .myDevice: return [:]   // the membership, through its functions
+        case .relation, .myRole, .myCalled, .myDevice, .people: return [:]   // the membership, through its functions
         case .name: return ["name": .string(value)]
         case .birthDate:
             var columns: [String: AnyJSON] = ["birth_date": .string(value)]

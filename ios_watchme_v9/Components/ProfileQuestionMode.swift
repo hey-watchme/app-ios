@@ -48,9 +48,10 @@ struct ProfileQuestionsEntry: View {
     private func banner(_ state: ProfileState) -> some View {
         let unnamed = state.trimmedName.isEmpty
         let aboutMe = questions.first?.isAboutMe == true
-        return NoticeCard(title: aboutMe ? "あなたのことを教えてください"
+        let aboutPeople = questions.first == .people
+        return NoticeCard(title: aboutPeople ? "登場しそうな人を教えてください" : aboutMe ? "あなたのことを教えてください"
                               : unnamed ? "分析対象が未登録です" : "\(state.trimmedName)さんのことを教えてください",
-                          subtitle: aboutMe ? "誰との会話かを読み取りやすくなります"
+                          subtitle: aboutPeople ? "ご家族や友達。誰の声かを聞き分けやすくなります" : aboutMe ? "誰との会話かを読み取りやすくなります"
                               : unnamed ? "どなたの録音か教えてください" : "入力すると、分析がより分かりやすくなります",
                           fill: Color.accentTeal.opacity(0.08), border: Color.accentTeal.opacity(0.35)) {
             Image(systemName: "person.fill.questionmark")
@@ -112,6 +113,7 @@ struct ProfileQuestionModeView: View {
     @State private var saving = false
     @State private var saveError: String?
     @State private var showForm = false
+    @State private var newPerson: PlacePerson?
 
     private var current: ProfileQuestion? { index < questions.count ? questions[index] : nil }
     private var memory: ProfileQuestionMemory { ProfileQuestionMemory(subjectId: subject.subjectId) }
@@ -137,6 +139,7 @@ struct ProfileQuestionModeView: View {
         .preferredColorScheme(.dark)
         .disabled(saving)
         .onAppear(perform: prepare)
+        .sheet(item: $newPerson) { new in PlacePersonEditor(person: new, isNew: true, onSave: add, onDelete: {}) }
         .sheet(isPresented: $showForm, onDismiss: { dismiss() }) {
             // With what was just answered, so that saving the form does not put the old values back
             SubjectRegistrationView(subjectID: subject.subjectId, isPresented: $showForm, editingSubject: answered)
@@ -169,7 +172,7 @@ struct ProfileQuestionModeView: View {
 
     private func card(_ question: ProfileQuestion) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(question.isAboutMe ? "あなたのこと" : "分析対象のこと")
+            Text(question == .people ? "まわりの人のこと" : question.isAboutMe ? "あなたのこと" : "分析対象のこと")
                 .font(.system(size: 11, weight: .bold))
                 .foregroundColor(.accentTeal)
                 .padding(.horizontal, 8)
@@ -214,6 +217,25 @@ struct ProfileQuestionModeView: View {
             case .concerns:
                 AppTextField("例：気になっていること、記録で確かめたいこと", text: $text, axis: .vertical)
                     .lineLimit(3...6)
+            case .people:
+                VStack(spacing: 8) {
+                    ForEach(state.people ?? []) { person in
+                        Label(person.summary, systemImage: "person.fill")
+                            .font(.system(size: 15)).foregroundColor(.white)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(Color.darkElevated))
+                    }
+                    Button { newPerson = PlacePerson() } label: {
+                        Label("人を追加", systemImage: "plus")
+                            .font(.system(size: 15, weight: .semibold)).foregroundColor(.accentTeal)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.accentTeal.opacity(0.5), lineWidth: 1))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             case .birthDate:
                 DatePicker("生年月日", selection: $date, in: ...Date(), displayedComponents: .date)
                     .datePickerStyle(.wheel)
@@ -259,10 +281,11 @@ struct ProfileQuestionModeView: View {
                 }
                 if question.options(for: state).isEmpty {
                     bigButton(saving ? "保存中…" : "決定", fill: .accentTeal, text: .darkBase) {
+                        if question == .people { next(); return }
                         answer(question, question == .birthDate ? SubjectContextForm.dayFormatter.string(from: date)
                                : text.trimmingCharacters(in: .whitespacesAndNewlines))
                     }
-                    .disabled(question != .birthDate && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(question == .people ? (state.people ?? []).isEmpty : question != .birthDate && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             HStack {
@@ -344,6 +367,22 @@ struct ProfileQuestionModeView: View {
                 next()
             } catch {
                 print("❌ [ProfileQuestions] could not save \(question.rawValue): \(error)")
+                saveError = "保存できませんでした。もう一度お試しください。"
+            }
+        }
+    }
+
+    private func add(_ entered: PlacePerson) {
+        let person = entered.named(among: state.people ?? [])
+        saving = true
+        saveError = nil
+        Task {
+            defer { saving = false }
+            do {
+                try await KnownPeopleService.add(person, subjectId: subject.subjectId)
+                state.people = (state.people ?? []) + [person]
+            } catch {
+                print("❌ [ProfileQuestions] could not add a person: \(error)")
                 saveError = "保存できませんでした。もう一度お試しください。"
             }
         }

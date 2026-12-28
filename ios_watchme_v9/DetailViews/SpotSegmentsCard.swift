@@ -99,8 +99,8 @@ final class SpotSegmentsStore: ObservableObject {
         loaded = true
     }
 
-    func load(subjectId: String, recordedAt: String) async {
-        guard run == nil, !loading else { return }
+    func load(subjectId: String, recordedAt: String, again: Bool = false) async {
+        guard run == nil || again, !loading else { return }
         loading = true
         defer { loading = false; loaded = true }
         let client = SupabaseClientManager.shared.client
