@@ -47,8 +47,11 @@ struct ProfileQuestionsEntry: View {
 
     private func banner(_ state: ProfileState) -> some View {
         let unnamed = state.trimmedName.isEmpty
-        return NoticeCard(title: unnamed ? "分析対象が未登録です" : "\(state.trimmedName)さんのことを教えてください",
-                          subtitle: unnamed ? "どなたの録音か教えてください" : "入力すると、分析がより分かりやすくなります",
+        let aboutMe = questions.first?.isAboutMe == true
+        return NoticeCard(title: aboutMe ? "あなたのことを教えてください"
+                              : unnamed ? "分析対象が未登録です" : "\(state.trimmedName)さんのことを教えてください",
+                          subtitle: aboutMe ? "誰との会話かを読み取りやすくなります"
+                              : unnamed ? "どなたの録音か教えてください" : "入力すると、分析がより分かりやすくなります",
                           fill: Color.accentTeal.opacity(0.08), border: Color.accentTeal.opacity(0.35)) {
             Image(systemName: "person.fill.questionmark")
                 .font(.system(size: 15, weight: .bold))
@@ -166,7 +169,7 @@ struct ProfileQuestionModeView: View {
 
     private func card(_ question: ProfileQuestion) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("分析対象のこと")
+            Text(question.isAboutMe ? "あなたのこと" : "分析対象のこと")
                 .font(.system(size: 11, weight: .bold))
                 .foregroundColor(.accentTeal)
                 .padding(.horizontal, 8)
@@ -176,16 +179,16 @@ struct ProfileQuestionModeView: View {
                 Text(question.prompt(for: state))
                     .font(.system(size: 21, weight: .bold))
                     .foregroundColor(.white)
-                Text(question.note)
+                Text(question.note(for: state))
                     .font(.system(size: 13))
                     .foregroundColor(Color(white: 0.6))
             }
             .fixedSize(horizontal: false, vertical: true)
 
             switch question {
-            case .relation, .gender:
+            case .relation, .gender, .myRole, .myDevice:
                 VStack(spacing: 8) {
-                    ForEach(question.options, id: \.key) { option in
+                    ForEach(question.options(for: state), id: \.key) { option in
                         Button { answer(question, option.key) } label: {
                             HStack {
                                 Text(option.label).font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
@@ -206,6 +209,8 @@ struct ProfileQuestionModeView: View {
                 }
             case .name:
                 AppTextField("例：たろう", text: $text)
+            case .myCalled:
+                AppTextField("例：パパ、ママ、下の名前", text: $text)
             case .concerns:
                 AppTextField("例：気になっていること、記録で確かめたいこと", text: $text, axis: .vertical)
                     .lineLimit(3...6)
@@ -252,7 +257,7 @@ struct ProfileQuestionModeView: View {
                     memory.skip(question)
                     next()
                 }
-                if question.options.isEmpty {
+                if question.options(for: state).isEmpty {
                     bigButton(saving ? "保存中…" : "決定", fill: .accentTeal, text: .darkBase) {
                         answer(question, question == .birthDate ? SubjectContextForm.dayFormatter.string(from: date)
                                : text.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -319,6 +324,8 @@ struct ProfileQuestionModeView: View {
 
     private func next() {
         withAnimation(.easeInOut(duration: 0.2)) { index += 1 }
+        // Enough for now: what is left (about the one who records) waits for another recording
+        if current == nil { memory.putOff() }
         prepare()
     }
 
@@ -332,6 +339,8 @@ struct ProfileQuestionModeView: View {
             do {
                 try await ProfileQuestionService.save(question, value, subjectId: subject.subjectId, state: state)
                 state.set(question, value)
+                // "A parent" said again is an answer too
+                if question == .myRole { memory.skip(question) }
                 next()
             } catch {
                 print("❌ [ProfileQuestions] could not save \(question.rawValue): \(error)")

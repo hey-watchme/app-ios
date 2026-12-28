@@ -14,7 +14,7 @@ struct ProfileQuestionTests {
         #expect(ProfileState().open() == [.relation, .name, .birthDate, .gender, .concerns])
         // A new account's subject has the name ""
         #expect(ProfileState(relation: "self", name: " ").open() == [.name, .birthDate, .gender, .concerns])
-        #expect(ProfileState(relation: "mother", name: "A", birthDate: "2020-01-02", gender: "女性", concerns: "x").open().isEmpty)
+        #expect(ProfileState(relation: "mother", name: "A", birthDate: "2020-01-02", gender: "女性", concerns: "x", called: "ママ", ownDevice: true).open().isEmpty)
         #expect(ProfileState(name: "A").open(skipped: ["gender", "concerns"]) == [.relation, .birthDate])
     }
 
@@ -24,7 +24,36 @@ struct ProfileQuestionTests {
         #expect(ProfileQuestion.birthDate.prompt(for: ProfileState()).hasPrefix("その方の"))
         // Every answer can be shown by the profile form too
         let known = Set(SubjectContextForm.relationOptions.map(\.key))
-        #expect(ProfileQuestion.relation.options.allSatisfy { known.contains($0.key) })
+        for relation in ["guardian", "partner"] {
+            let state = ProfileState(relation: relation)
+            #expect((ProfileQuestion.relation.options(for: state) + ProfileQuestion.myRole.options(for: state)).allSatisfy { known.contains($0.key) })
+        }
+    }
+
+    @Test func theOneWhoRecordsIsAskedAboutAfterTheSubject() {
+        var state = ProfileState(relation: "guardian", name: "はると", birthDate: "2020-01-02", gender: "男性")
+        #expect(state.open() == [.concerns])   // one group at a time
+        state.concerns = "x"
+        #expect(state.open() == [.myRole, .myCalled, .myDevice])
+        #expect(ProfileQuestion.myRole.prompt(for: state).contains("はるとさんのお父さん"))
+        state.set(.myRole, "father")
+        #expect(state.relation == "father" && state.open() == [.myCalled, .myDevice])
+        // The same general answer again is not asked for ever
+        #expect(ProfileState(relation: "guardian", name: "A", called: "x", ownDevice: false)
+            .open(skipped: ["birthDate", "gender", "concerns", "myRole"]).isEmpty)
+        // Oneself, or not known who they are: nothing about "you"
+        for relation in ["self", nil] {
+            #expect(ProfileState(relation: relation, name: "A").open(skipped: ["relation", "birthDate", "gender", "concerns"]).isEmpty)
+        }
+    }
+
+    @Test func anAnswerAboutMeKeepsTheRestOfTheMembership() {
+        var state = ProfileState(relation: "partner", called: "けん", placeId: "p")
+        state.set(.myRole, "husband")
+        #expect(ProfileQuestionService.myContext(state, subjectId: "s")
+            == ["p_subject_id": .string("s"), "p_relation": .string("husband"), "p_called": .string("けん"), "p_place_id": .string("p")])
+        state.set(.myDevice, "no")
+        #expect(state.ownDevice == false && state.value(.myDevice) == "no")
     }
 
     @Test func laterWaitsForTheNextAnalysedRecording() throws {

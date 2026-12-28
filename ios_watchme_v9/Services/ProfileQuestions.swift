@@ -13,6 +13,13 @@ import Supabase
 enum ProfileQuestion: String, CaseIterable, Identifiable {
     // In the order they are asked: who it is decides how the others are worded
     case relation, name, birthDate, gender, concerns
+    // About the one who records, asked another time and only when they are not the subject
+    case myRole, myCalled, myDevice
+
+    static let aboutSubject: [ProfileQuestion] = [.relation, .name, .birthDate, .gender, .concerns]
+    static let aboutMe: [ProfileQuestion] = [.myRole, .myCalled, .myDevice]
+    var isAboutMe: Bool { Self.aboutMe.contains(self) }
+
     var id: String { rawValue }
 
     func prompt(for state: ProfileState) -> String {
@@ -24,11 +31,19 @@ enum ProfileQuestion: String, CaseIterable, Identifiable {
         case .birthDate: return "\(who)の生年月日はいつですか？"
         case .gender: return "\(who)の性別を教えてください"
         case .concerns: return "録音から、どんなことを知りたいですか？"
+        case .myRole: return state.relation == "partner" ? "あなたは、\(who)の…" : "あなたは、\(who)のお父さんですか？お母さんですか？"
+        case .myCalled: return "\(who)から、ふだん何と呼ばれていますか？"
+        case .myDevice: return "この iPhone は、おもにあなたが使っていますか？"
         }
     }
 
-    var note: String {
+    func note(for state: ProfileState) -> String {
         switch self {
+        case .myRole:
+            return state.relation == "partner" ? "パートナーの方だと伺いました。会話の相手が誰かを読み取る手がかりになります"
+                : "保護者の方だと伺いました。会話の相手が誰かを読み取る手がかりになります"
+        case .myCalled: return "録音の中で呼ばれたとき、あなたのことだと分かります"
+        case .myDevice: return "録音した人が分かると、誰と誰の会話かを読み取りやすくなります"
         case .relation: return "録音して、様子を知りたい人のことです"
         case .name: return "ふだんの呼び名でも構いません"
         case .birthDate: return "年齢に合わせて録音を読み取る手がかりになります"
@@ -38,8 +53,12 @@ enum ProfileQuestion: String, CaseIterable, Identifiable {
     }
 
     /// (what is stored, what is shown); empty where the answer is written or picked.
-    var options: [(key: String, label: String)] {
+    func options(for state: ProfileState) -> [(key: String, label: String)] {
         switch self {
+        case .myRole:
+            return state.relation == "partner" ? [("husband", "夫"), ("wife", "妻"), ("partner", "パートナー")]
+                : [("father", "お父さん"), ("mother", "お母さん"), ("grandparent", "祖父母"), ("guardian", "そのほかの保護者")]
+        case .myDevice: return [("yes", "はい"), ("no", "家族などと一緒に使っています")]
         // Who this account is to the subject (subject_members.relation): "my child" makes them a guardian
         case .relation: return [("self", "自分"), ("guardian", "自分の子ども"), ("partner", "パートナー"),
                                 ("friend", "友達"), ("other", "そのほか")]
@@ -59,6 +78,7 @@ struct ProfileState: Equatable {
     /// Kept as they are when the relation is written: the function that writes it sets all three.
     var called: String?
     var placeId: String?
+    var ownDevice: Bool?
 
     var trimmedName: String { (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -69,6 +89,10 @@ struct ProfileState: Equatable {
         case .birthDate: return birthDate
         case .gender: return gender
         case .concerns: return concerns
+        // A parent or a partner in general can still be said more exactly; anyone else is known
+        case .myRole: return relation == "guardian" || relation == "partner" ? nil : relation
+        case .myCalled: return called
+        case .myDevice: return ownDevice.map { $0 ? "yes" : "no" }
         }
     }
 
@@ -79,13 +103,20 @@ struct ProfileState: Equatable {
         case .birthDate: birthDate = value
         case .gender: gender = value
         case .concerns: concerns = value
+        case .myRole: relation = value
+        case .myCalled: called = value
+        case .myDevice: ownDevice = value == "yes"
         }
     }
 
     func open(skipped: Set<String> = []) -> [ProfileQuestion] {
-        ProfileQuestion.allCases.filter {
-            (value($0) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !skipped.contains($0.rawValue)
+        func isOpen(_ question: ProfileQuestion) -> Bool {
+            (value(question) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !skipped.contains(question.rawValue)
         }
+        let subject = ProfileQuestion.aboutSubject.filter(isOpen)
+        // The subject first. Then the one who records, when it is known who they are to the subject.
+        if !subject.isEmpty || (relation ?? "").isEmpty || relation == "self" { return subject }
+        return ProfileQuestion.aboutMe.filter(isOpen)
     }
 }
 
@@ -97,7 +128,7 @@ struct ProfileQuestionMemory {
     private var laterKey: String { "profile_questions_later_\(subjectId.lowercased())" }
     private var skippedKey: String { "profile_questions_skipped_\(subjectId.lowercased())" }
 
-    /// Questions answered with 答えない: not asked again (the profile form still has them).
+    /// Questions answered with 答えない, or answered with what was already known: not asked again (the profile form still has them).
     var skipped: Set<String> { Set(defaults.stringArray(forKey: skippedKey) ?? []) }
     func skip(_ question: ProfileQuestion) {
         defaults.set(Array(skipped.union([question.rawValue])).sorted(), forKey: skippedKey)
@@ -123,6 +154,7 @@ enum ProfileQuestionService {
         let relation: String?
         let called: String?
         let place_id: String?
+        let own_device: Bool?
     }
 
     /// Nil when it could not be read: nothing is asked then, rather than asking what may be known.
@@ -132,11 +164,12 @@ enum ProfileQuestionService {
             let subjects: [SubjectRow] = try await client.from("subjects")
                 .select("name, birth_date, gender, concerns").eq("subject_id", value: subjectId).execute().value
             let members: [MemberRow] = try await client.from("subject_members")
-                .select("relation, called, place_id").eq("subject_id", value: subjectId)
+                .select("relation, called, place_id, own_device").eq("subject_id", value: subjectId)
                 .eq("user_id", value: userId).execute().value
             guard let subject = subjects.first, let me = members.first else { return nil }
             return ProfileState(relation: me.relation, name: subject.name, birthDate: subject.birth_date,
-                                gender: subject.gender, concerns: subject.concerns, called: me.called, placeId: me.place_id)
+                                gender: subject.gender, concerns: subject.concerns, called: me.called, placeId: me.place_id,
+                                ownDevice: me.own_device)
         } catch {
             print("❌ [ProfileQuestions] could not read: \(error)")
             return nil
@@ -146,7 +179,7 @@ enum ProfileQuestionService {
     /// The columns one answer writes: only its own, so nothing entered elsewhere is overwritten.
     static func columns(_ question: ProfileQuestion, _ value: String) -> [String: AnyJSON] {
         switch question {
-        case .relation: return [:]
+        case .relation, .myRole, .myCalled, .myDevice: return [:]   // the membership, through its functions
         case .name: return ["name": .string(value)]
         case .birthDate:
             var columns: [String: AnyJSON] = ["birth_date": .string(value)]
@@ -159,16 +192,24 @@ enum ProfileQuestionService {
         }
     }
 
+    /// The function writes all of these at once, so what is not being answered goes along as it was.
+    static func myContext(_ state: ProfileState, subjectId: String) -> [String: AnyJSON] {
+        func json(_ value: String?) -> AnyJSON { value.map { .string($0) } ?? .null }
+        return ["p_subject_id": .string(subjectId), "p_relation": json(state.relation), "p_called": json(state.called),
+                "p_place_id": json(state.placeId)]
+    }
+
     static func save(_ question: ProfileQuestion, _ value: String, subjectId: String, state: ProfileState) async throws {
         let client = SupabaseClientManager.shared.client
-        if question == .relation {
-            let params: [String: AnyJSON] = [
-                "p_subject_id": .string(subjectId), "p_relation": .string(value),
-                "p_called": state.called.map { .string($0) } ?? .null,
-                "p_place_id": state.placeId.map { .string($0) } ?? .null,
-            ]
-            try await client.rpc("set_my_subject_context", params: params).execute()
-        } else {
+        switch question {
+        case .relation, .myRole, .myCalled:
+            var state = state
+            state.set(question, value)
+            try await client.rpc("set_my_subject_context", params: myContext(state, subjectId: subjectId)).execute()
+        case .myDevice:
+            let params: [String: AnyJSON] = ["p_subject_id": .string(subjectId), "p_own": .bool(value == "yes")]
+            try await client.rpc("set_my_own_device", params: params).execute()
+        default:
             var columns = columns(question, value)
             columns["updated_at"] = .string(ISO8601DateFormatter().string(from: Date()))
             try await client.from("subjects").update(columns, returning: .minimal)
