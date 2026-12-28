@@ -86,7 +86,7 @@ final class SubjectContextForm: ObservableObject {
 
     nonisolated static let relationOptions: [(key: String, label: String)] = [
         ("mother", "母"), ("father", "父"), ("grandparent", "祖父母"), ("sibling", "きょうだい"),
-        ("guardian", "保護者"), ("other", "そのほか"),
+        ("guardian", "保護者"), ("self", "本人"), ("partner", "パートナー"), ("friend", "友達"), ("other", "そのほか"),
     ]
 
     nonisolated static let dayFormatter: DateFormatter = {

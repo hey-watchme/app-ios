@@ -59,13 +59,17 @@ struct SimpleDashboardView: View {
         } else if empty && today && history == .checking {
             ProgressView()
         } else if empty && history.showGuide(today: today, allowed: canRecordHere) {
-            FirstRecordingView(unnamed: (subjectManager.selectedSubject?.name ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, onRecord: onRecord)
+            FirstRecordingView(onRecord: onRecord)
         } else {
             DayContentView(subjectId: subjectManager.selectedSubjectID, localDate: localDate,
                            summary: dashboardSummary, blocks: timeBlocks,
                            onOpenSpot: { selectedSpotForDetail = $0 })
         }
+    }
+
+    private var lastAnalysed: Date? {
+        timeBlocks.filter { !$0.stages.isInProgress && $0.profilerStatus == "completed" }
+            .compactMap { SpotStage.parse($0.recordedAt) }.max()
     }
 
     private var canRecordHere: Bool {
@@ -111,6 +115,16 @@ struct SimpleDashboardView: View {
     @State private var isLoading = true
     /// The top notices (the open questions) have been read for the day shown; the content waits for them
     @State private var noticesReady = false
+    /// Which of them have been read
+    @State private var noticesRead: Set<Notice> = []
+    private enum Notice { case profile, questions }
+    private func noticeRead(_ notice: Notice) {
+        noticesRead.insert(notice)
+        // The profile is asked about on today's page only
+        if noticesRead.contains(.questions), noticesRead.contains(.profile) || !isToday(localDate, timezone: currentTimezone) {
+            noticesReady = true
+        }
+    }
     @State private var lastLoadedSubjectID: String? = nil  // 最後に読み込んだ分析対象のID
 
     // Phase 2: フィルタ結果を@State変数で明示的に管理
@@ -238,9 +252,14 @@ struct SimpleDashboardView: View {
                                     )
                                     .transition(.opacity)
                                 }
+                                // Who the subject is, asked a little at a time while something is missing
+                                if isToday(localDate, timezone: currentTimezone) {
+                                    ProfileQuestionsEntry(entry: subjectManager.selectedEntry, lastAnalysed: lastAnalysed,
+                                                          onLoaded: { noticeRead(.profile) })
+                                }
                                 // Hidden when none are open
                                 QuestionsEntry(subjectId: subjectManager.selectedSubjectID, localDate: localDate, place: .dashboard,
-                                               onLoaded: { noticesReady = true })
+                                               onLoaded: { noticeRead(.questions) })
                             }
                             .padding(.horizontal, 20)
                             .opacity(noticesReady ? 1 : 0)
@@ -360,6 +379,7 @@ struct SimpleDashboardView: View {
             await MainActor.run {
                 isLoading = true
                 noticesReady = false
+                noticesRead = []
             }
 
             // ✅ キャッシュミス → デバウンス処理を最適化
@@ -686,6 +706,7 @@ struct SimpleDashboardView: View {
             await MainActor.run {
                 isLoading = true
                 noticesReady = false
+                noticesRead = []
             }
         }
 
