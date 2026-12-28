@@ -91,4 +91,55 @@ struct ShortRecordingTests {
         let now = #"{"version":"segments-v6","audio_seconds":14,"track":[],"scenes":[],"topics":[],"people":[],"counts":{"subject":{},"missing":[{"start_sec":0,"end_sec":9,"error":"x"}]}}"#
         #expect(try JSONDecoder().decode(SpotSegmentsStore.Run.self, from: Data(now.utf8)).counts?.missing?.count == 1)
     }
+
+    /// Made by the server's own code from a made-up answer (platform backend/tests/test_short_recordings.py): what is
+    /// stored there must be read here.
+    static let heardReading = #"""
+        {"version": "reading-v8", "model": "openai/gpt-6.3-astra@medium + openai/gpt-6.2-sol@medium", "pins": [], "topics": [], "episodes": [{"from_sec": 0.1, "to_sec": 3.0, "title": "試しの一言", "course": "聞こえるかを確かめていました。", "quotes": "", "reading": "", "adults": "", "children": ""}], "summary": ["「テストです、聞こえますか？」まで聞き取れました。", "「か」で声が少し上がり、そのあとにキーを打つような音が数回続きます。", "クリスマスの夜に録音されました。"], "suggestions": [], "record": [{"who": "観察対象", "today": "落ち着いた声で、聞こえるかを確かめていました。", "to_follow": ""}], "preset": "symbols-v1", "heard": [{"kind": "voice", "name": "観察対象", "text": "落ち着いて聞こえる（低め、「か」で少し上がる）。", "sec": null, "sure": true}, {"kind": "body", "name": "咳払い", "text": "咳払いが聞こえました。", "sec": 0.1, "sure": true}, {"kind": "around", "name": "キーを打つような音", "text": "声のあと、細かく打つような音が数回続きます。", "sec": 3.0, "sure": true}, {"kind": "around", "name": "カラスのような鳴き声", "text": "遠くでカラスのような鳴き声が聞こえます。", "sec": 4.0, "sure": false}, {"kind": "around", "name": "車の音", "text": "車が通り過ぎるような音が声に重なっています。", "sec": 0.5, "sure": true}, {"kind": "around", "name": "低い連続音", "text": "エアコンの運転音のような低い音が、ほぼ一定に続いています。", "sec": null, "sure": true}, {"kind": "room", "name": "短い響き", "text": "声のあとに短く響きが残ります。", "sec": 2.0, "sure": true}, {"kind": "behind", "name": "別の話し声", "text": "奥でも話し声が聞こえます。流れている声かどうかは区別できません。", "sec": 1.0, "sure": false}, {"kind": "when", "name": "クリスマス", "text": "12月25日（金）の夜、20時14分の録音です。クリスマスです。", "sec": null, "sure": true}]}
+        """#
+    static let quietReading = #"""
+        {"version": "reading-v8", "model": "openai/gpt-6.3-astra@medium + openai/gpt-6.2-sol@medium", "pins": [], "topics": [], "episodes": [], "summary": ["エアコンの運転音のような低い音が、ほぼ一定に続いています。", "遠くでカラスのような鳴き声が聞こえます。", "話し声は聞き取れませんでした。"], "suggestions": [], "record": [], "preset": "symbols-v1", "heard": [{"kind": "around", "name": "低い連続音", "text": "エアコンの運転音のような低い音が、ほぼ一定に続いています。", "sec": null, "sure": true}, {"kind": "around", "name": "カラスのような鳴き声", "text": "遠くでカラスのような鳴き声が聞こえます。", "sec": 4.0, "sure": false}]}
+        """#
+
+    @Test func everySoundTheServerKeptIsListedWithTheTimeApart() throws {
+        let reading = try #require(SpotReading.parse(Self.heardReading))
+        #expect(reading.leadsWithHeard && reading.tellsVoice)
+        let list = reading.heardToList
+        #expect(list.voices.map(\.text) == ["落ち着いて聞こえる（低め、「か」で少し上がる）。"])
+        #expect(list.sounds.map(\.kind) == ["body", "around", "behind", "room", "around", "around", "around"])
+        #expect(list.sounds.first?.sec == 0.1 && list.sounds.last?.sec == nil)
+        #expect(list.when.map(\.text) == ["12月25日（金）の夜、20時14分の録音です。クリスマスです。"])
+    }
+
+    @Test func whatTheSummarySaysIsNotListedAgain() throws {
+        let reading = try #require(SpotReading.parse(Self.quietReading))
+        let list = reading.heardToList
+        #expect(reading.summary.count == 3 && reading.leadsWithHeard && !reading.tellsVoice)
+        #expect(list.voices.isEmpty && list.sounds.isEmpty && list.when.isEmpty)
+    }
+
+    @Test func aReadingFromBeforeListsNothing() throws {
+        var old = try #require(JSONSerialization.jsonObject(with: Data(Self.heardReading.utf8)) as? [String: Any])
+        old["heard"] = nil
+        let raw = String(data: try JSONSerialization.data(withJSONObject: old), encoding: .utf8)
+        let reading = try #require(SpotReading.parse(raw))
+        #expect(!reading.leadsWithHeard && !reading.tellsVoice && reading.heardToList.sounds.isEmpty)
+    }
+
+    @Test func whereTheTimeIsFromIsSentAndOldJournalsStillLoad() throws {
+        var record = ChunkRecord(id: "a", fileName: "2026-12-25/20-14-00.wav", subjectId: "s", recordedAt: Date(),
+                                 sessionId: "x", sequence: 0, durationSeconds: 5, state: .recorded, timeSource: .clock)
+        #expect(ChunkUploader.presignBody(record)["time_source"] as? String == "clock")
+        let saved = try JSONEncoder().encode(record)
+        #expect(try JSONDecoder().decode(ChunkRecord.self, from: saved) == record)
+        var old = try #require(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        old["timeSource"] = nil
+        record = try JSONDecoder().decode(ChunkRecord.self, from: JSONSerialization.data(withJSONObject: old))
+        #expect(record.timeSource == nil && ChunkUploader.presignBody(record)["time_source"] == nil)
+        // A date of the file itself may be that of a copy
+        #expect(ImportResult.StartSource.embedded.timeSource == .file)
+        for source in [ImportResult.StartSource.fileCreation, .fileModification, .importTime] {
+            #expect(source.timeSource == .guess)
+        }
+    }
 }

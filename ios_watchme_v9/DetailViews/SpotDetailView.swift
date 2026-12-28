@@ -82,17 +82,26 @@ struct SpotDetailView: View {
                     // the stamp chart (2026-11-27); a recording without a reading has no picture.
                     // The new timeline (every segment labelled, 2026-12-04) replaces the reading's timeline where the
                     // recording has it; the old card stays for the others (and can be brought back).
+                    // A short recording starts with what was heard in it: that is what someone trying the app out
+                    // is looking for (platform docs/product/short-recordings.md)
+                    let reading = SpotReading.parse(spotData.readingRaw)
+                    let leads = reading?.leadsWithHeard == true
+                    if leads, let recordedAt = spotData.recordedAt, let reading {
+                        SpotReadingSummaryCard(reading: reading, subjectId: spotData.subjectId, recordedAt: recordedAt)
+                    }
                     if let recordedAt = spotData.recordedAt {
                         SpotSegmentsCard(subjectId: spotData.subjectId, recordedAt: recordedAt,
                                          subjectName: dataManager.subject?.name, metricsRaw: spotData.metricsRaw,
-                                         store: segmentsStore)
+                                         store: segmentsStore, voiceToldAbove: reading?.tellsVoice == true)
                     }
-                    if let recordedAt = spotData.recordedAt, let reading = SpotReading.parse(spotData.readingRaw) {
+                    if let recordedAt = spotData.recordedAt, let reading {
                         if segmentsStore.loaded && segmentsStore.run == nil {
                             SpotReadingCard(subjectId: spotData.subjectId, recordedAt: recordedAt, reading: reading,
                                             metricsRaw: spotData.metricsRaw)
                         }
-                        SpotReadingSummaryCard(reading: reading, subjectId: spotData.subjectId, recordedAt: recordedAt)
+                        if !leads {
+                            SpotReadingSummaryCard(reading: reading, subjectId: spotData.subjectId, recordedAt: recordedAt)
+                        }
                     } else if let summary = spotData.summary {
                         // A recording from before the reading (2026-11-27): the old note's summary is all there is
                         contentCard(title: "Summary", content: summary, icon: "text.alignleft")

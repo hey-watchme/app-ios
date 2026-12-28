@@ -61,6 +61,15 @@ struct SpotReading: Decodable {
         let startSec: Double
         let endSec: Double
     }
+    /// One thing heard in a short recording, kept by the server whatever the summary leaves out
+    /// (platform docs/product/short-recordings.md). `text` already says so where the sound was not clear.
+    struct Heard: Decodable, Equatable {
+        let kind: String        // "voice", "body", "around", "room", "behind", or "when" (the time, not a sound)
+        let name: String?       // for a voice, whose it is
+        let text: String
+        let sec: Double?
+    }
+    let heard: [Heard]?
     let missing: [MissingPart]?
     let coverage: String?
     let audioOnly: Bool?
@@ -75,6 +84,19 @@ struct SpotReading: Decodable {
     let summary: [String]
     let suggestions: [Suggestion]
     let record: [Person]
+
+    /// The voices, the sounds and the time to list under the summary: what it already says word for word is left out.
+    var heardToList: (voices: [Heard], sounds: [Heard], when: [Heard]) {
+        let rest = (heard ?? []).filter { !summary.contains($0.text) }
+        // In the order they were heard; what has no moment of its own (a steady hum) last
+        let sounds = rest.filter { $0.kind != "voice" && $0.kind != "when" }
+        let timed = sounds.filter { $0.sec != nil }.sorted { ($0.sec ?? 0) < ($1.sec ?? 0) }
+        return (rest.filter { $0.kind == "voice" }, timed + sounds.filter { $0.sec == nil },
+                rest.filter { $0.kind == "when" })
+    }
+    /// What was heard comes before the chart, and the chart does not tell the voices a second time.
+    var leadsWithHeard: Bool { !(heard ?? []).isEmpty }
+    var tellsVoice: Bool { (heard ?? []).contains { $0.kind == "voice" } }
 
     static func parse(_ raw: String?) -> SpotReading? {
         guard let data = raw?.data(using: .utf8) else { return nil }
@@ -517,6 +539,8 @@ struct SpotReadingSummaryCard: View {
                 }
             }
 
+            HeardList(reading: reading)
+
             if !reading.episodes.isEmpty {
                 DetailCardHeader(icon: "clock", title: "場面ごとの流れ", expanded: $showsEpisodes)
                 if showsEpisodes {
@@ -553,10 +577,12 @@ struct SpotReadingSummaryCard: View {
                                 .font(.system(size: 13))
                                 .foregroundColor(Color(white: 0.82))
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text("他の日と比べること: \(person.toFollow)")
-                                .font(.system(size: 12))
-                                .foregroundColor(Color(white: 0.55))
-                                .fixedSize(horizontal: false, vertical: true)
+                            if !person.toFollow.isEmpty {
+                                Text("他の日と比べること: \(person.toFollow)")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(Color(white: 0.55))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
                 }
@@ -586,6 +612,72 @@ struct SpotReadingSummaryCard: View {
     }
 }
 
+// MARK: - Everything heard in a short recording
+
+/// The voices, then every other sound with its time, then when it was recorded, kept apart from the sounds.
+struct HeardList: View {
+    let reading: SpotReading
+
+    var body: some View {
+        let list = reading.heardToList
+        if !list.voices.isEmpty {
+            group("声の様子", "waveform") {
+                ForEach(list.voices.indices, id: \.self) { i in
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let name = list.voices[i].name, !name.isEmpty { quiet(name) }
+                        line(list.voices[i].text)
+                    }
+                }
+                Text("声の響きから受ける印象です。体調や性格を判断するものではありません。")
+                    .font(.system(size: 11))
+                    .foregroundColor(Color(white: 0.55))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        if !list.sounds.isEmpty {
+            group("ほかに聞こえた音", "ear") {
+                ForEach(list.sounds.indices, id: \.self) { i in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        quiet(list.sounds[i].sec.map(SpotReadingCard.clock) ?? "・")
+                            .monospacedDigit()
+                            .frame(minWidth: 32, alignment: .leading)
+                        line(list.sounds[i].text)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+        if !list.when.isEmpty {
+            group("録音した日時", "calendar") {
+                ForEach(list.when.indices, id: \.self) { line(list.when[$0].text) }
+            }
+        }
+    }
+
+    private func group<Content: View>(_ title: String, _ icon: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(title, systemImage: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(.white)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func line(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 14))
+            .foregroundColor(Color(white: 0.88))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func quiet(_ text: String) -> some View {
+        Text(text).font(.system(size: 12)).foregroundColor(Color(white: 0.6))
+    }
+}
+
 // MARK: - One episode in full
 
 struct SpotReadingEpisodeView: View {
@@ -608,6 +700,7 @@ struct SpotReadingEpisodeView: View {
                                             start: episode.fromSec, end: episode.toSec)
                         }
                     }
+                    // A short recording leaves the parts that do not apply empty
                     section("流れ", episode.course)
                     section("発言", episode.quotes)
                     section("読み", episode.reading)
@@ -629,15 +722,17 @@ struct SpotReadingEpisodeView: View {
         }
     }
 
-    private func section(_ title: String, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(Color(white: 0.5))
-            Text(text)
-                .font(.system(size: 14))
-                .foregroundColor(Color(white: 0.88))
-                .fixedSize(horizontal: false, vertical: true)
+    @ViewBuilder private func section(_ title: String, _ text: String) -> some View {
+        if !text.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(Color(white: 0.5))
+                Text(text)
+                    .font(.system(size: 14))
+                    .foregroundColor(Color(white: 0.88))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

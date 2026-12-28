@@ -231,7 +231,7 @@ final class AudioRecorderService: NSObject {
         chunkStarted.send(ChunkRecord(
             id: chunk.id, fileName: fileName, subjectId: active.subjectId, recordedAt: now,
             sessionId: active.id, sequence: chunk.sequence, durationSeconds: nil, state: .recording,
-            sessionStartedAt: active.firstChunkAt
+            sessionStartedAt: active.firstChunkAt, timeSource: .clock
         ))
         scheduleRotation()
         print("🎙️ AudioRecorderService: chunk \(chunk.sequence) started - \(fileName)")

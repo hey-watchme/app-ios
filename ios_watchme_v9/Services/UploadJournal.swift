@@ -40,11 +40,20 @@ struct ChunkRecord: Codable, Identifiable, Equatable {
     var isFinal: Bool?
     /// Session chunks: the start of chunk 0, which keys the session's one result.
     var sessionStartedAt: Date?
+    /// Where `recordedAt` is from. The server tells the day of a recording in words only when it is the
+    /// recording's own (platform docs/product/short-recordings.md). Nil for chunks journaled before 1.1.
+    var timeSource: TimeSource?
+
+    enum TimeSource: String, Codable {
+        case clock   // recorded now, by this app
+        case file    // the date written in the file when it was recorded
+        case guess   // a date that may be that of a copy or of the import
+    }
 
     // subjectId is stored under its old name, so chunks journaled before 2026-11-23 still load.
     enum CodingKeys: String, CodingKey {
         case id, fileName, recordedAt, sessionId, sequence, durationSeconds, state, attempts, lastError
-        case nextRetryAt, s3Key, recovered, isFinal, sessionStartedAt
+        case nextRetryAt, s3Key, recovered, isFinal, sessionStartedAt, timeSource
         case subjectId = "deviceId"
     }
 

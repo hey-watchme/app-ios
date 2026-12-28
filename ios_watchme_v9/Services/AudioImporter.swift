@@ -56,6 +56,9 @@ struct ImportResult {
             case .importTime: return "日時が分からなかったため取り込んだ時刻"
             }
         }
+
+        /// Only the date inside the file is surely that of the recording: a copied or saved file is "created" then.
+        var timeSource: ChunkRecord.TimeSource { self == .embedded ? .file : .guess }
     }
 
     let sessionId: String
@@ -121,7 +124,8 @@ enum AudioImporter {
         }
 
         let sessionId = UUID().uuidString
-        let writer = ChunkWriter(sessionId: sessionId, subjectId: subjectId, timezone: timezone, startedAt: startedAt)
+        let writer = ChunkWriter(sessionId: sessionId, subjectId: subjectId, timezone: timezone, startedAt: startedAt,
+                                 timeSource: source.timeSource)
         let totalBytes = max(duration * WAVFile.bytesPerSecond, 1)
 
         let reader = try AVAssetReader(asset: asset)
@@ -211,6 +215,7 @@ enum AudioImporter {
         let subjectId: String
         let timezone: TimeZone
         let startedAt: Date
+        let timeSource: ChunkRecord.TimeSource
 
         private(set) var chunkCount = 0
         private(set) var totalBytes = 0
@@ -218,11 +223,13 @@ enum AudioImporter {
         private var currentId: String?
         private var currentBytes = 0
 
-        init(sessionId: String, subjectId: String, timezone: TimeZone, startedAt: Date) {
+        init(sessionId: String, subjectId: String, timezone: TimeZone, startedAt: Date,
+             timeSource: ChunkRecord.TimeSource) {
             self.sessionId = sessionId
             self.subjectId = subjectId
             self.timezone = timezone
             self.startedAt = startedAt
+            self.timeSource = timeSource
         }
 
         func append(_ data: Data) async throws {
@@ -265,7 +272,7 @@ enum AudioImporter {
             await ChunkUploader.shared.chunkStarted(ChunkRecord(
                 id: id, fileName: fileName, subjectId: subjectId, recordedAt: recordedAt,
                 sessionId: sessionId, sequence: chunkCount, durationSeconds: nil, state: .recording,
-                sessionStartedAt: startedAt
+                sessionStartedAt: startedAt, timeSource: timeSource
             ))
             chunkCount += 1
         }

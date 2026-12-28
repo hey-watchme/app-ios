@@ -232,6 +232,8 @@ struct SpotSegmentsCard: View {
     @ObservedObject var store: SpotSegmentsStore
     /// Inside the home screen's recording card: the chart alone, without its header, switches or list.
     var embedded = false
+    /// The summary above already tells how the voices sounded.
+    var voiceToldAbove = false
 
     @State private var showsTopics = false
     /// One mood to look at alone (the chart and the list); nil for all.
@@ -320,7 +322,7 @@ struct SpotSegmentsCard: View {
             chart(interactive: true)
             chartKey
 
-            voiceNoteView
+            if !voiceToldAbove { voiceNoteView }
             if !store.segments.isEmpty { segmentList }
         }
         .detailCard()

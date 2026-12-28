@@ -428,7 +428,25 @@ final class ChunkUploader: NSObject, ObservableObject {
         if let bearer = await SupabaseClientManager.shared.bearerToken() {
             request.setValue(bearer, forHTTPHeaderField: "Authorization")
         }
+        request.httpBody = try JSONSerialization.data(withJSONObject: Self.presignBody(record))
 
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw PresignError.badResponse }
+        guard http.statusCode == 200 else {
+            let detail = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["detail"] as? String
+            throw PresignError.http(http.statusCode, detail)
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let urlString = json["url"] as? String, let url = URL(string: urlString),
+              let key = json["key"] as? String,
+              let headers = json["headers"] as? [String: String] else {
+            throw PresignError.badResponse
+        }
+        return Presigned(url: url, key: key, headers: headers)
+    }
+
+    /// What the server is told about a chunk.
+    static func presignBody(_ record: ChunkRecord) -> [String: Any] {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         var body: [String: Any] = [
@@ -447,21 +465,8 @@ final class ChunkUploader: NSObject, ObservableObject {
             if let isFinal = record.isFinal { body["final"] = isFinal }
             if let startedAt = record.sessionStartedAt { body["session_started_at"] = formatter.string(from: startedAt) }
         }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw PresignError.badResponse }
-        guard http.statusCode == 200 else {
-            let detail = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["detail"] as? String
-            throw PresignError.http(http.statusCode, detail)
-        }
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let urlString = json["url"] as? String, let url = URL(string: urlString),
-              let key = json["key"] as? String,
-              let headers = json["headers"] as? [String: String] else {
-            throw PresignError.badResponse
-        }
-        return Presigned(url: url, key: key, headers: headers)
+        if let source = record.timeSource { body["time_source"] = source.rawValue }
+        return body
     }
 
     private func sendDirectly(_ record: ChunkRecord, request: URLRequest) {

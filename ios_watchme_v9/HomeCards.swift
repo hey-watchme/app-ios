@@ -335,7 +335,8 @@ struct HomeRecordingCard: View {
                                 .font(.system(size: 13))
                                 .foregroundColor(Color(white: 0.75))
                                 .lineSpacing(3)
-                                .lineLimit(2)
+                                // A short recording's few sentences are the result itself: the finding comes second
+                                .lineLimit(SpotReading.parse(block.readingRaw)?.leadsWithHeard == true ? 5 : 2)
                                 .truncationMode(.tail)
                                 .multilineTextAlignment(.leading)
                                 .frame(maxWidth: .infinity, alignment: .leading)
