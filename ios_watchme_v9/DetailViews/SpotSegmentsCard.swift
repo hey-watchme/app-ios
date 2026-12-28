@@ -44,6 +44,14 @@ final class SpotSegmentsStore: ObservableObject {
         let track: [Window]
         let scenes: [Scene]
         let topics: [Topic]
+        let people: [HeardPerson]?
+        let counts: Counts?
+    }
+
+    /// Of the run's counts only this is read here: the parts the analysis could not hear.
+    struct Counts: Decodable {
+        struct Part: Decodable {}
+        let missing: [Part]?
     }
 
     struct Change: Decodable {
@@ -82,6 +90,15 @@ final class SpotSegmentsStore: ObservableObject {
     @Published private(set) var loaded = false
     private var loading = false
 
+    init() {}
+
+    /// With its data given: previews and tests.
+    init(run: Run, segments: [Segment]) {
+        self.run = run
+        self.segments = segments
+        loaded = true
+    }
+
     func load(subjectId: String, recordedAt: String) async {
         guard run == nil, !loading else { return }
         loading = true
@@ -90,7 +107,7 @@ final class SpotSegmentsStore: ObservableObject {
         do {
             let runs: [Run] = try await client
                 .from("spot_segment_runs")
-                .select("version, audio_seconds, track, scenes, topics")
+                .select("version, audio_seconds, track, scenes, topics, people, counts")
                 .eq("subject_id", value: subjectId)
                 .eq("recorded_at", value: recordedAt)
                 .order("version", ascending: false)
@@ -142,6 +159,7 @@ enum SegmentWords {
     static let tones = [
         "calm": "穏やか", "ordinary": "ふつう", "firm": "きっぱり", "cheerful": "弾んだ", "playful": "おどけた",
         "irritated": "苛立ち", "sharp": "鋭い・冷たい", "shouting": "怒鳴る・叫ぶ", "tearful": "涙声・ぐずり",
+        "unrated": "判定なし",
     ]
     static let vocal = [
         "laughter": "笑い", "giggle": "くすくす笑い", "crying": "泣く", "sobbing": "すすり泣き", "whimper": "半泣き",
@@ -241,14 +259,15 @@ struct SpotSegmentsCard: View {
         max(store.run?.audio_seconds ?? 0, store.segments.map(\.end_sec).max() ?? 0)
     }
 
-    /// The length the chart spans: at least ten minutes, so a short recording is a few narrow bars at the left
-    /// instead of one bar across the card (as the printable report, web SpotReport).
-    private var duration: Double { max(recorded, Self.shortestAxis) }
-    private static let shortestAxis: Double = 10 * 60
+    /// At least ten places, so a short recording is a narrow bar at the left instead of one across the card
+    private var axis: SegmentAxis { SegmentAxis(recorded: recorded) }
+    private var step: Double { axis.step }
+    private var binCount: Int { axis.bins }
 
-    /// Seconds a bar covers: a minute, two for a recording over 35 minutes (as in the printable report).
-    private var step: Double { duration > 35 * 60 ? 120 : 60 }
-    private var binCount: Int { max(1, Int((duration / step).rounded(.up))) }
+    private var voiceNote: VoiceNote? {
+        VoiceNote.of(people: store.run?.people ?? [], segments: store.segments, recorded: recorded,
+                     incomplete: !(store.run?.counts?.missing ?? []).isEmpty)
+    }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -299,8 +318,10 @@ struct SpotSegmentsCard: View {
             }
 
             chart(interactive: true)
+            chartKey
 
-            segmentList
+            voiceNoteView
+            if !store.segments.isEmpty { segmentList }
         }
         .detailCard()
     }
@@ -313,43 +334,102 @@ struct SpotSegmentsCard: View {
                 .contentShape(Rectangle())
                 .gesture(SpatialTapGesture().onEnded { tap in
                     guard interactive else { return }
-                    let bin = Int((tap.location.x - Self.inset) / ((width - Self.inset * 2) / CGFloat(binCount)))
-                    pickedBin = (bin >= 0 && bin < binCount && bin != pickedBin) ? bin : nil
+                    let bin = axis.bin(at: Double((tap.location.x - Self.inset) / (width - Self.inset * 2)))
+                    pickedBin = bin != pickedBin ? bin : nil
                     if pickedBin == nil { showsHighlights = true }
                 }, including: interactive ? .all : .subviews)
         }
         .frame(height: Self.chartHeight)
     }
 
-    /// The segments that stand out most: the strongest, a minute apart at least, in time order.
-    /// Strength first, then words that insult, then a measured raised voice.
-    private var highlights: [Segment] {
-        let ranked = shown.filter { $0.mood != "neutral" && !$0.isBystander }.sorted {
-            ($0.strength, $0.harsh ? 1 : 0, $1.start_sec) > ($1.strength, $1.harsh ? 1 : 0, $0.start_sec)
+    /// What the marks on the line mean, only when they are on the chart.
+    @ViewBuilder private var chartKey: some View {
+        let marks = Set(SegmentPicks.marks(shown, axis: axis).values.map { $0 == .ordinary })
+        if !marks.isEmpty {
+            HStack(spacing: 14) {
+                if marks.contains(true) { keyItem("ふつうの声", filled: true) }
+                if marks.contains(false) { keyItem("声の調子は判定なし", filled: false) }
+            }
         }
-        var picked: [Segment] = []
-        for s in ranked where picked.count < Self.highlightCount {
-            if picked.allSatisfy({ abs($0.start_sec - s.start_sec) >= 60 }) { picked.append(s) }
-        }
-        return picked.sorted { $0.start_sec < $1.start_sec }
     }
-    private static let highlightCount = 5
 
-    /// Under the chart: the highlights; every segment when they are turned off; the picked minute's when a bar is
-    /// picked. Ordinary segments are listed too in the full list, in a quieter style, so that nothing is left out.
+    private func keyItem(_ text: String, filled: Bool) -> some View {
+        HStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 3)
+                .fill(filled ? Color(white: 0.72) : .clear)
+                .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color(white: 0.72), lineWidth: 1))
+                .frame(width: 18, height: 9)
+                .accessibilityHidden(true)
+            Text(text).font(.system(size: 11)).foregroundColor(Color(white: 0.65))
+        }
+    }
+
+    /// How the voices of a short recording sounded, before the list of what was said: the first thing a person
+    /// trying the app out should find (platform docs/product/short-recordings.md).
+    @ViewBuilder private var voiceNoteView: some View {
+        switch voiceNote {
+        case .heard(let lines):
+            VStack(alignment: .leading, spacing: 8) {
+                Label("声の様子", systemImage: "waveform")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.white)
+                ForEach(lines, id: \.who) { line in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(line.who).font(.system(size: 12)).foregroundColor(Color(white: 0.6))
+                        Text(line.voice)
+                            .font(.system(size: 15))
+                            .foregroundColor(.white)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Text("声の響きから受ける印象です。体調や性格を判断するものではありません。")
+                    .font(.system(size: 11))
+                    .foregroundColor(Color(white: 0.55))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+        case .notKept:
+            plainNote("この録音には、声の様子の記録がありません。")
+        case .nobody:
+            plainNote("声は聞き取れませんでした。")
+        case .incomplete:
+            plainNote("録音の一部を分析できませんでした。分析できたところでは、声は聞き取れませんでした。")
+        case nil:
+            EmptyView()
+        }
+    }
+
+    private func plainNote(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13))
+            .foregroundColor(Color(white: 0.7))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Under the chart: the highlights, or the first words heard when nothing stands out; every segment when they
+    /// are turned off; the picked minute's when a bar is picked. Ordinary segments are listed too in the full list, in a quieter style, so that nothing is left out.
     private var segmentList: some View {
-        let from = pickedBin.map { Double($0) * step }
+        let from = pickedBin
+        let strongest = SegmentPicks.highlights(shown)
         let rows: [Segment]
         if let from {
-            rows = shown.filter { $0.start_sec >= from && $0.start_sec < from + step }
+            rows = shown.filter { axis.bin(of: $0.start_sec) == from }
+        } else if showsHighlights {
+            rows = strongest.isEmpty ? SegmentPicks.firstHeard(shown) : strongest
         } else {
-            rows = showsHighlights ? highlights : shown
+            rows = shown
         }
         let title: String
         let detail: String
         if let from {
-            title = "\(SegmentWords.clock(from)) – \(SegmentWords.clock(from + step - 1))"
-            detail = "\(rows.count)件の発言"
+            title = axis.label(from)
+            detail = from >= axis.recordedBins ? "ここは録音していない時間です"
+                : rows.isEmpty ? "声は聞き取れませんでした" : "\(rows.count)件の発言"
+        } else if showsHighlights && strongest.isEmpty {
+            title = "聞こえた発言"
+            detail = "ふつうの声の発言です。グラフを押すと、その時間の発言が出ます"
         } else if showsHighlights {
             title = "ハイライト"
             detail = "レベルの高かった発言\(rows.count)件。グラフを押すと、その時間の発言が出ます"
@@ -420,7 +500,7 @@ struct SpotSegmentsCard: View {
         // Between other people (not counted for the observed person): [up, down] per bin, drawn grey past the colours
         var others = Array(repeating: [0.0, 0.0], count: binCount)
         for s in shown where s.mood != "neutral" {
-            let bin = min(binCount - 1, Int(s.start_sec / step))
+            let bin = axis.bin(of: s.start_sec)
             if s.isBystander {
                 others[bin][SegmentWords.up.contains(s.mood) ? 0 : 1] += SegmentWords.points(s.mood, level: s.strength)
             } else {
@@ -431,6 +511,17 @@ struct SpotSegmentsCard: View {
         let tallest = max(1, sums.indices.map { max(total(sums[$0], SegmentWords.up) + others[$0][0],
                                                      total(sums[$0], SegmentWords.down) + others[$0][1]) }.max() ?? 1)
         let unit = Self.reach / CGFloat(tallest)
+
+        // Past the end of the recording: shaded, so that an empty place there is not taken for silence
+        if axis.recordedBins < binCount {
+            let left = x(Double(axis.recordedBins) * step, width)
+            let rest = CGRect(x: left, y: 22, width: width - Self.inset - left, height: Self.middle + Self.reach - 18)
+            context.fill(Path(rest), with: .color(.white.opacity(0.035)))
+            if rest.width > 60 {
+                context.draw(Text("録音なし").font(.system(size: 10)).foregroundColor(Color(white: 0.45)),
+                             at: CGPoint(x: rest.midX, y: 32), anchor: .center)
+            }
+        }
 
         // The voice behind the bars, as on the timeline card: wide where people spoke loudly, flat in silence
         if wave.count > 1 {
@@ -454,16 +545,17 @@ struct SpotSegmentsCard: View {
         }
 
         // Minute marks
-        let every: Double = duration > 20 * 60 ? 300 : 120
+        let every: Double = axis.span > 20 * 60 ? 300 : 120
         var mark = 0.0
-        while mark <= duration {
+        while mark <= axis.span {
             let px = x(mark, width)
             var line = Path()
             line.move(to: CGPoint(x: px, y: 22))
             line.addLine(to: CGPoint(x: px, y: Self.middle + Self.reach + 4))
             context.stroke(line, with: .color(.white.opacity(0.08)), lineWidth: 1)
             context.draw(Text("\(Int(mark / 60))分").font(.system(size: 10)).foregroundColor(Color(white: 0.45)),
-                         at: CGPoint(x: px + 2, y: Self.chartHeight - 8), anchor: .leading)
+                         at: CGPoint(x: px + (mark >= axis.span ? 0 : 2), y: Self.chartHeight - 8),
+                         anchor: mark >= axis.span ? .trailing : .leading)   // the last one fits inside the chart
             mark += every
         }
 
@@ -502,6 +594,18 @@ struct SpotSegmentsCard: View {
                              with: .color(Color(white: dimmed ? 0.16 : 0.32)))
             }
         }
+        // An ordinary voice: a mark on the line, not a bar, so that it adds nothing to either side.
+        // One whose tone could not be judged is an outline.
+        for (bin, mark) in SegmentPicks.marks(shown, axis: axis) {
+            let rect = CGRect(x: Self.inset + CGFloat(bin) * binWidth + 1, y: Self.middle - 6,
+                              width: max(3, binWidth - 2), height: 12)
+            let shape = Path(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: min(4, rect.width / 2))
+            let strength = pickedBin != nil && pickedBin != bin ? 0.25 : 0.85
+            switch mark {
+            case .ordinary: context.fill(shape, with: .color(Color(white: 0.72).opacity(strength)))
+            case .unrated: context.stroke(shape, with: .color(Color(white: 0.72).opacity(strength)), lineWidth: 1)
+            }
+        }
         var zero = Path()
         zero.move(to: CGPoint(x: Self.inset, y: Self.middle))
         zero.addLine(to: CGPoint(x: width - Self.inset, y: Self.middle))
@@ -521,7 +625,7 @@ struct SpotSegmentsCard: View {
             }
             var piled = [String: Int]()
             for stamp in stamps {
-                let bin = min(binCount - 1, max(0, Int(stamp.sec / step)))
+                let bin = axis.bin(of: stamp.sec)
                 let rect = blocks[bin][stamp.mood]
                 let key = "\(bin)-\(rect == nil ? "line" : stamp.mood)"
                 let n = piled[key, default: 0]
@@ -675,8 +779,8 @@ struct SpotSegmentsCard: View {
                 ForEach(s.vocal, id: \.self) { chip(SegmentWords.vocal[$0] ?? $0) }
                 ForEach(s.body, id: \.self) { chip(SegmentWords.body[$0] ?? $0) }
             }
-            if let soundsLike = s.sounds_like, !soundsLike.isEmpty, s.mood != "neutral" {
-                Text(soundsLike)
+            if let soundsLike = s.sounds_like, !soundsLike.isEmpty {
+                Text("聞こえ方: \(soundsLike)")
                     .font(.system(size: 11))
                     .foregroundColor(Color(white: 0.55))
             }
@@ -692,6 +796,7 @@ struct SpotSegmentsCard: View {
     static let info = """
         この録音の中でどんなやりとりがあったかを、時間の流れに沿って表示しています。
         色はやりとりの種類（褒める・促す・叱責 など）を表します。
+        白い印は、ふつうの声で話していたところです。枠だけの印は、声の調子を判定できなかったところです。
         グラフを押すと、その時間の発言を見られます。
         """
 }
