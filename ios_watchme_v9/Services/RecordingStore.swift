@@ -50,8 +50,29 @@ struct RecordingState {
     // Errors shown inside the recording sheet
     var errorMessage: String?
     var showError = false
+    /// The error is that the remaining time could not be read: the only thing to do about it is to read it again
+    /// (RecordingQuotaNote's button), and once it is read the error is over.
+    private(set) var errorIsQuota = false
 
     var isInitialized = false
+
+    mutating func present(_ message: String, quota: Bool = false) {
+        errorMessage = message
+        showError = true
+        errorIsQuota = quota
+    }
+
+    mutating func clearError() {
+        errorMessage = nil
+        showError = false
+        errorIsQuota = false
+    }
+
+    /// The remaining time as just read. Clears only the error about not having read it, and starts nothing.
+    mutating func received(_ quota: RecordingQuota) {
+        self.quota = quota
+        if errorIsQuota { clearError() }
+    }
 }
 
 // MARK: - RecordingStore
@@ -205,11 +226,12 @@ final class RecordingStore: ObservableObject {
         }
         quotaRead += 1
         state.quotaIsLoading = false
-        state.quota = quota
         guard let quota else {
-            presentError("残り時間を取得できず、録音を開始できませんでした。少し待ってから、もう一度録音ボタンを押してください。")
+            state.quota = nil
+            state.present("残り時間を確認できないため、録音を開始しませんでした。", quota: true)
             return
         }
+        state.received(quota)
         quotaOwner = userId
         if quota.isUsedUp {
             presentError(quota.usedUpMessage)
@@ -234,7 +256,7 @@ final class RecordingStore: ObservableObject {
             state.currentSessionId = sessionId
             state.sessionChunksFinished = 0
             state.sessionChunksDelivered = 0
-            state.errorMessage = nil
+            state.clearError()
             startRecordingTimer()
             RecordingLiveActivity.start(recordedSoFar: 0)
         } catch {
@@ -266,7 +288,11 @@ final class RecordingStore: ObservableObject {
         guard read == quotaRead else { return }   // a newer read answers for this one
         state.quotaIsLoading = false
         guard owner == userAccountManager.effectiveUserId else { return }
-        if quota != nil || !state.isRecording { state.quota = quota }
+        if let quota {
+            state.received(quota)
+        } else if !state.isRecording {
+            state.quota = nil
+        }
     }
 
     private var quotaFollowUp: Task<Void, Never>?
@@ -331,7 +357,7 @@ final class RecordingStore: ObservableObject {
                     throw AudioImportError.readFailed("残り時間を取得できず、取り込みを開始できませんでした。少し待ってから、もう一度お試しください。")
                 }
                 try validateTarget()
-                self.state.quota = quota
+                self.state.received(quota)
                 if quota.isUsedUp { throw AudioImportError.readFailed(quota.usedUpMessage) }
                 if let remaining = quota.remainingSeconds, duration > remaining {
                     throw AudioImportError.readFailed("録音の残り時間（\(RecordingQuota.exact(remaining))）を超えています。残り時間以内のファイルを選んでください。")
@@ -380,13 +406,11 @@ final class RecordingStore: ObservableObject {
     }
 
     func clearError() {
-        state.showError = false
-        state.errorMessage = nil
+        state.clearError()
     }
 
     func presentError(_ message: String) {
-        state.errorMessage = message
-        state.showError = true
+        state.present(message)
     }
 
     // MARK: - Recorder events

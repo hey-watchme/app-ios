@@ -17,6 +17,26 @@ struct RecordingPresentationTests {
         #expect(RecordingQuota.countdown(-0.1) == "あと0分0秒")
     }
 
+    private var free: RecordingQuota {
+        RecordingQuota(plan: "free", limitSeconds: 1800, usedSeconds: 900, remainingSeconds: 900, periodEnd: nil, renewsFlag: false)
+    }
+
+    @Test func readingTheTimeEndsOnlyTheErrorAboutIt() {
+        var state = RecordingState()
+        state.present("残り時間を確認できないため、録音を開始しませんでした。", quota: true)
+        #expect(state.showError && state.errorIsQuota)
+        state.received(free)
+        #expect(!state.showError && state.errorMessage == nil && !state.errorIsQuota && state.quota == free)
+        #expect(!state.isRecording && state.sessionDeadline == nil && state.startingQuota == nil)
+        // Any other error stays until it is closed, also one that came after
+        state.present("前のエラー", quota: true)
+        state.present("マイクへのアクセスが許可されていません。")
+        state.received(free)
+        #expect(state.showError && state.errorMessage == "マイクへのアクセスが許可されていません。")
+        state.clearError()
+        #expect(!state.showError && state.errorMessage == nil)
+    }
+
     @Test func onlyConfirmedFirstDayOffersRecording() {
         for history in [RecordingHistory.checking, .failed, .empty, .recorded] {
             #expect(history.showGuide(today: true, allowed: true) == (history == .empty))

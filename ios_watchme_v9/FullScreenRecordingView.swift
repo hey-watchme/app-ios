@@ -178,7 +178,7 @@ struct RecordingScreenLayout: View {
                 RecordingQuotaNote(state: state, retry: onRetryQuota)
                     .padding(.horizontal, Self.side)
                 if state.showError, let message = state.errorMessage {
-                    ErrorMessageView(message: message, onClose: onClearError)
+                    ErrorMessageView(message: message, onClose: state.errorIsQuota ? nil : onClearError)
                 } else if state.isInterrupted {
                     VStack(spacing: 4) {
                         Text("録音停止中").font(.headline)
@@ -218,7 +218,7 @@ struct RecordingScreenLayout: View {
                 .monospacedDigit().accessibilityLabel("経過 \(elapsed / 60)分\(elapsed % 60)秒")
             if let deadline = state.sessionDeadline {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(RecordingQuota.countdown(deadline.timeIntervalSince(context.date)))
+                    Text("自動停止まで" + RecordingQuota.countdown(deadline.timeIntervalSince(context.date)))
                         .font(.subheadline.weight(.semibold)).monospacedDigit()
                         .padding(.horizontal, 14).padding(.vertical, 5)
                         .background(Color.black.opacity(0.28), in: Capsule())
@@ -270,7 +270,7 @@ struct RecordingQuotaNote: View {
 
     var body: some View {
         VStack(spacing: 2) {
-            Text("保有クレジット").font(.footnote)
+            Text(state.isRecording ? "録音開始時の残高" : "保有クレジット").font(.footnote)
             // While recording, what there was at the start: the server counts a recording once it has arrived
             if !state.isRecording && state.quotaIsLoading && state.quota == nil {
                 Text("確認しています…")
@@ -443,7 +443,8 @@ struct PendingRecordingsPanel: View {
 /// エラーメッセージ表示
 struct ErrorMessageView: View {
     let message: String
-    let onClose: () -> Void
+    /// Nil when the error goes by itself once what it is about is put right
+    var onClose: (() -> Void)?
 
     var body: some View {
         HStack {
@@ -453,9 +454,12 @@ struct ErrorMessageView: View {
                 .font(.subheadline)
                 .foregroundColor(.white)
             Spacer()
-            Button(action: onClose) {
-                Image(systemName: "xmark.circle.fill")
-                    .foregroundColor(.white)
+            if let onClose {
+                Button(action: onClose) {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundColor(.white)
+                }
+                .accessibilityLabel("閉じる")
             }
         }
         .padding()
