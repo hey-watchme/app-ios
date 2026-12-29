@@ -191,7 +191,7 @@ struct RecordingPlayerCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             DetailCardHeader(icon: "waveform", title: "PLAYBACK", badge: "録音を聞く",
-                             info: "録音を最初から聞けます。下の発言を押すと、そこから再生します。当社サーバーの一時保存用の音声は、保存から通常3日で削除されます。自分や共有している人が音声を残す設定の場合は、再生用のコピーを別に保存します。")
+                             info: "録音を最初から聞けます。下の発言を押すと、そこから再生します。当社サーバーの一時保存用の音声は、保存から通常3日で削除されます。分析対象のオーナー（録音・編集できる人）の誰かが音声を残す設定の場合は、再生用のコピーを別に保存します。")
 
             // Seek bar and times
             VStack(spacing: 4) {
@@ -236,7 +236,7 @@ struct RecordingPlayerCard: View {
                     .frame(width: 48, height: 48)
                 }
                 .accessibilityLabel(player.isActive ? "一時停止" : "再生")
-                .accessibilityValue(isGone ? "音声は残っていません" : "")
+                .accessibilityValue(isGone ? "現在再生できません" : "")
                 .accessibilityHint(isGone ? "再生できない理由を表示します" : "")
                 Button { player.skip(10) } label: {
                     Image(systemName: "goforward.10").font(.system(size: 22))

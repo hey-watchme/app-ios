@@ -5,7 +5,7 @@
 //  Keeping the audio for playback (opt-in, per account): whether the audio of the user's
 //  recordings is kept so that a counted event can be played back where it happened.
 //  Without it, audio is deleted about 3 days after it was stored and can be played back only
-//  within those days, unless someone the subject is shared with keeps it. Asked once after
+//  within those days, unless an owner of the subject keeps it (a viewer's choice does not count). Asked once after
 //  sign-in, changeable in My Page. The server keeps the choice (account API /account/audio-keep, platform migration 20261120020000).
 //
 
@@ -20,11 +20,11 @@ enum AudioKeepInfo {
 
     static let points: [String] = [
         "言葉だけでは分からない言い方や雰囲気を、あとから確かめられます。振り返りや、相談のときの材料に使えます。",
-        "当社サーバーの一時保存用の音声は、保存から通常3日で削除されます。残す場合は、再生用のコピーを別に保存します。残さない場合も、一時保存の期限までは再生できます。そのあとは文字起こしと分析結果だけが残ります。",
+        "当社サーバーの一時保存用の音声は、保存から通常3日で削除されます。残す場合は、再生用のコピーを別に保存します。残さない場合も、一時保存の期限までは再生できます。",
         "録音には、ご家族やお子さまの声が含まれます。保護者として、録音に含まれる方の了解を得たうえで選んでください。",
         "マイページでいつでも変えられます。残すのをやめると、それまでに残した再生用のコピーは削除されます。一時保存用の音声が残っている録音は、その期限までは再生できます。",
-        "同じ分析対象を共有している別のアカウントが残す設定にしている場合は、あなたが残さない設定でも、その分析対象の再生用のコピーは残ります。",
-        "アカウントや分析対象を削除したときも、残した音声は削除されます。",
+        "再生用のコピーを残すかどうかは、分析対象のオーナー（録音・編集できる人）の設定だけで決まります。オーナーが複数いる場合は、誰かが残す設定にしていれば残ります。閲覧のみで共有されている分析対象には、あなたの設定は影響しません。",
+        "分析対象を削除すると、再生用のコピーも削除されます。アカウントを削除したときも同じですが、ほかのオーナーが残す設定にしている分析対象の分は残ります。",
     ]
 }
 
@@ -232,7 +232,7 @@ struct AudioKeepRow: View {
                 Task { await save(false) }
             }
         } message: {
-            Text("これまでに残した再生用のコピーは削除されます。同じ分析対象を共有している別のアカウントが残している場合、その分は残ります。当社サーバーの一時保存用の音声は、保存から通常3日で削除され、それまでは再生できます。")
+            Text("あなたがオーナーの分析対象について、これまでに残した再生用のコピーは削除されます。ほかのオーナーが残す設定にしている分は残ります。当社サーバーの一時保存用の音声は、保存から通常3日で削除され、それまでは再生できます。")
         }
         .sheet(isPresented: $showDetails) {
             NavigationStack {

@@ -61,7 +61,7 @@ struct RecordingAudioTests {
     }
 
     @Test func explainsFailuresAndOnlyA410IsGone() async {
-        for (status, text) in [(401, "ログイン"), (403, "アクセス権"), (404, "見つかりません"), (410, "保存期間"), (503, "少し待って")] {
+        for (status, text) in [(401, "ログイン"), (403, "アクセス権"), (404, "見つかりません"), (410, "この部分の音声は現在再生できません"), (503, "少し待って")] {
             let known = RecordingAudioAvailability()
             let player = QuestionSnippetPlayer(playback: RecordingAudioPlayback(
                 load: { _, _, at in try RecordingAudio.decode(Data(), status: status, at: at) },

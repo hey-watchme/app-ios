@@ -228,7 +228,7 @@ struct QuestionModeView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityValue(isGone ? "音声は残っていません" : "")
+                            .accessibilityValue(isGone ? "現在再生できません" : "")
                             .accessibilityHint(player.state.active ? "再生または読み込みを停止します"
                                                : isGone ? "再生できない理由を表示します" : "発言の前後を再生します")
                             .checksAudio(subject: question.subject_id, recordedAt: question.recorded_at, at: start)

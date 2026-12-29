@@ -106,7 +106,7 @@ struct EventPlayButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(player.isActive(id) ? "停止" : "この場面を再生")
-        .accessibilityValue(isGone ? "音声は残っていません" : "")
+        .accessibilityValue(isGone ? "現在再生できません" : "")
         .accessibilityHint(isGone ? "再生できない理由を表示します" : "")
         .popover(isPresented: Binding(get: { player.problem?.id == id },
                                       set: { if !$0 { player.closeProblem(of: id) } })) {
