@@ -170,6 +170,64 @@ struct ShortRecordingTests {
         #expect(!reading.leadsWithHeard && !reading.tellsVoice && reading.heardToList.sounds.isEmpty)
     }
 
+    private func opening(_ reading: SpotReading?, _ evidence: RecordingOpening.Evidence, seconds: Double? = 5,
+                         inProgress: Bool = false, failed: Bool = false) -> RecordingOpening? {
+        RecordingOpening.of(seconds: seconds, inProgress: inProgress, failed: failed, reading: reading, evidence: evidence)
+    }
+
+    private func reading(_ raw: String, _ more: [String: Any]) throws -> SpotReading {
+        var object = try #require(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
+        for (key, value) in more { object[key] = value is NSNull ? nil : value }
+        return try #require(SpotReading.parse(String(data: JSONSerialization.data(withJSONObject: object), encoding: .utf8)))
+    }
+
+    @Test func aShortRecordingOpensWithWhatWasHeard() throws {
+        let heard = try reading(Self.heardReading, [:]), none = try reading(Self.heardReading, ["heard": NSNull()])
+        let one = [try segment(1)]
+        #expect(opening(none, .segments(one, missing: false))
+                == .init(heard: true, title: "録音できました（5秒）", lines: ["「ああ、テストです。」と聞こえました。"]))
+        let more = try #require(opening(heard, .segments([try segment(3, text: "聞こえますか", seq: 1)] + one, missing: false)))
+        #expect(more.lines == ["「ああ、テストです。」と聞こえました。ほかに1件の発言があります。",
+                               "咳払い、車の音、別の話し声（不確か）など7種類の音も聞こえました。"])
+        let long = try #require(opening(none, .segments([try segment(0, text: String(repeating: "あ", count: 50))], missing: true)))
+        #expect(long.lines == ["「" + String(repeating: "あ", count: 40) + "…」と聞こえました。", "分析できなかった部分があります。"])
+        #expect(opening(none, .segments([try segment(0, text: "")], missing: false))?.lines == ["声が聞こえました。言葉は聞き取れませんでした。"])
+        #expect(opening(heard, .unavailable)?.lines.first == "声が聞こえました。")
+        for seconds in [nil, 0, 181] as [Double?] { #expect(opening(none, .segments(one, missing: false), seconds: seconds) == nil) }
+        #expect(opening(none, .segments(one, missing: false), seconds: 180)?.title == "録音できました（3分）")
+    }
+
+    @Test func silenceNotYetAndFailureAreToldApart() throws {
+        let sounds = try reading(Self.quietReading, [:]), empty = try reading(Self.quietReading, ["heard": NSNull()])
+        let nothing = RecordingOpening.Evidence.segments([], missing: false)
+        #expect(opening(sounds, nothing)?.lines == ["カラスのような鳴き声（不確か）、低い連続音が聞こえました。", "話し声は聞き取れませんでした。"])
+        let silent = try #require(opening(empty, nothing))
+        #expect(!silent.heard && silent.title == "録音は届いています（5秒）" && silent.lines == ["話し声は聞き取れませんでした。"])
+        // No usable words is how silence is noted; a part that was not heard is not silence
+        let audioOnly = "Evidence limits. Never infer pauses.\nAudio only. No usable transcript."
+        #expect(opening(try reading(Self.quietReading, ["heard": NSNull(), "coverage": audioOnly, "audio_only": true]), nothing) == silent)
+        let gap = try reading(Self.quietReading, ["heard": NSNull(), "coverage": audioOnly + "\nTranscript unavailable (audio may still be present): 0.00-2.00s"])
+        var others = [try #require(opening(gap, nothing)), try #require(opening(empty, .segments([], missing: true)))]
+        #expect(others[0] == others[1])
+        others = [others[0], try #require(opening(nil, .loading, inProgress: true)), try #require(opening(nil, .loading)),
+                  try #require(opening(nil, .unavailable, failed: true)), try #require(opening(nil, nothing, failed: true)),
+                  try #require(opening(nil, .unavailable))]
+        for other in others {
+            #expect(!other.heard && other.title == silent.title && !other.lines.joined().contains("話し声は聞き取れません"))
+        }
+        #expect(Set(others.map { $0.lines.joined() }).count == 5)
+        // The day's summary failing afterwards takes nothing back
+        #expect(opening(empty, nothing, failed: true) == silent)
+        #expect(opening(gap, .segments([try segment(1)], missing: false))?.heard == true)
+    }
+
+    @Test func soundsAreNotCountedAsWords() throws {
+        let sound = try segment(1, kind: "sound", act: "none", text: "環境音")
+        #expect(SegmentPicks.tally([try segment(0), sound]) == "1件の発言・1件の音")
+        #expect(SegmentPicks.tally([sound]) == "声は聞き取れませんでした・1件の音")
+        #expect(SegmentPicks.tally([try segment(0)]) == "1件の発言" && SegmentPicks.tally([]) == "声は聞き取れませんでした")
+    }
+
     @Test func whereTheTimeIsFromIsSentAndOldJournalsStillLoad() throws {
         var record = ChunkRecord(id: "a", fileName: "2026-12-25/20-14-00.wav", subjectId: "s", recordedAt: Date(),
                                  sessionId: "x", sequence: 0, durationSeconds: 5, state: .recorded, timeSource: .clock)

@@ -431,7 +431,7 @@ struct SpotSegmentsCard: View {
         if let from {
             title = axis.label(from)
             detail = from >= axis.recordedBins ? "ここは録音していない時間です"
-                : rows.isEmpty ? "声は聞き取れませんでした" : "\(rows.count)件の発言"
+                : SegmentPicks.tally(rows)
         } else if showsHighlights && strongest.isEmpty {
             title = "聞こえた発言"
             detail = "ふつうの声の発言です。グラフを押すと、その時間の発言が出ます"
@@ -440,7 +440,7 @@ struct SpotSegmentsCard: View {
             detail = "レベルの高かった発言\(rows.count)件。グラフを押すと、その時間の発言が出ます"
         } else {
             title = "録音の全体"
-            detail = "\(rows.count)件の発言"
+            detail = SegmentPicks.tally(rows)
         }
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 12) {

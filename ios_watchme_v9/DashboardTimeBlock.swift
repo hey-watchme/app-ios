@@ -361,6 +361,13 @@ extension DashboardTimeBlock {
         let text: String
     }
 
+    /// How long the recording is, as the server measured it.
+    var recordingSeconds: Double? {
+        guard let data = recordingRaw?.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return (object["duration_seconds"] as? NSNumber)?.doubleValue
+    }
+
     var transcriptObject: [String: Any]? {
         guard let raw = vibeTranscriberResult, let data = raw.data(using: .utf8) else { return nil }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]

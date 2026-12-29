@@ -98,6 +98,13 @@ enum SegmentPicks {
         return picked.sorted { $0.start_sec < $1.start_sec }
     }
 
+    /// "2件の発言・1件の音": a sound is not something someone said.
+    static func tally(_ segments: [Segment]) -> String {
+        let voices = segments.filter(\.isVoice).count, sounds = segments.count - voices
+        return [voices > 0 ? "\(voices)件の発言" : "声は聞き取れませんでした", sounds > 0 ? "\(sounds)件の音" : nil]
+            .compactMap { $0 }.joined(separator: "・")
+    }
+
     /// Where nothing stands out, the first words heard: the list is empty only when nobody was heard.
     static func firstHeard(_ segments: [Segment], count: Int = 5) -> [Segment] {
         Array(segments.filter(\.isVoice).sorted { $0.start_sec < $1.start_sec }.prefix(count))

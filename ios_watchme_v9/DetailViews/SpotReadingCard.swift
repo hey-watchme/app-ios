@@ -68,6 +68,7 @@ struct SpotReading: Decodable {
         let name: String?       // for a voice, whose it is
         let text: String
         let sec: Double?
+        var sure: Bool? = nil
     }
     let heard: [Heard]?
     let missing: [MissingPart]?
@@ -95,6 +96,14 @@ struct SpotReading: Decodable {
                 rest.filter { $0.kind == "when" })
     }
     /// What was heard comes before the chart, and the chart does not tell the voices a second time.
+    /// Part of the recording is missing, was not transcribed or was not listened to: finding nothing proves nothing.
+    /// `coverage` is the server's note of it (platform backend/common/coverage_notes.py); that there were no usable
+    /// words, which it also says, is what a silent recording looks like.
+    var isPartial: Bool {
+        withoutSegments == true || !(missing ?? []).isEmpty || (coverage ?? "").split(separator: "\n").contains {
+            !$0.hasPrefix("Evidence limits.") && !$0.hasPrefix("Audio only.")
+        }
+    }
     var leadsWithHeard: Bool { !(heard ?? []).isEmpty }
     var tellsVoice: Bool { (heard ?? []).contains { $0.kind == "voice" } }
 

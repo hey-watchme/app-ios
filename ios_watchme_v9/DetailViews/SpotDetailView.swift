@@ -56,6 +56,11 @@ struct SpotDetailView: View {
         NavigationView {
             ScrollView {
                 VStack(spacing: 16) {
+                    // A short recording: that it was recorded and what was heard, before anything else
+                    if let opening = RecordingOpening.of(spotData, store: segmentsStore) {
+                        RecordingOpeningView(opening: opening).detailCard()
+                    }
+
                     // What the analysis could not settle, for the family to answer (hidden when none are open)
                     if let recordedAt = spotData.recordedAt {
                         QuestionsEntry(subjectId: spotData.subjectId, recordedAt: recordedAt, place: .recording)
@@ -925,11 +930,7 @@ struct SpotDetailView: View {
 
 
     /// The recording's length (recording.duration_seconds), for the player's bar.
-    private var recordingSeconds: Double? {
-        guard let raw = spotData.recordingRaw, let data = raw.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        return (object["duration_seconds"] as? NSNumber)?.doubleValue
-    }
+    private var recordingSeconds: Double? { spotData.recordingSeconds }
 
     /// Speakers in the order they first speak, so the player's colours match the Conversation panel.
     private var playerSpeakerOrder: [String] {

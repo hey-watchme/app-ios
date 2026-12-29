@@ -293,6 +293,12 @@ struct HomeRecordingCard: View {
                 InfoButton(text: segmentsStore.run != nil ? SpotSegmentsCard.info : SpotReadingCard.info)
             }
 
+            if let opening = RecordingOpening.of(block, store: segmentsStore) {
+                RecordingOpeningView(opening: opening)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onOpen)
+            }
+
             // While it is analysed, the card already has its final shape: the empty picture
             // and the lines of the summary, filled in as the results arrive (the activity card
             // above says what step it is on).
