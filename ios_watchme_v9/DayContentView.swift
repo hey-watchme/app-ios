@@ -31,6 +31,10 @@ struct DayContentView: View {
         return "\(blocks.count)-\(done)"
     }
 
+    private var times: [String: String] {
+        Dictionary(blocks.compactMap { block in block.recordedAt.map { ($0, block.displayTime) } }, uniquingKeysWith: { a, _ in a })
+    }
+
     var body: some View {
         VStack(spacing: 16) {
             // At a glance: the day's score and summary
@@ -65,10 +69,11 @@ struct DayContentView: View {
                         let sounds = DaySound.heard(in: blocks.compactMap { SpotReading.parse($0.readingRaw) })
                         HomeEventRankingCard(store: daySegments, sounds: sounds)
                         if coming && !daySegments.hasEvents && sounds.isEmpty { UpcomingCardView(card: .events) }
-                        HomeWhoToWhomCard(store: daySegments)
+                        HomeWhoToWhomCard(store: daySegments, times: times)
                         if coming && !daySegments.hasExchanges { UpcomingCardView(card: .communication) }
                         PeopleHeardCard(people: daySegments.people, subtitle: "\(daySegments.recordings)件の録音から",
-                                        askElsewhere: upcoming, subjectName: subjectName)
+                                        askElsewhere: upcoming, subjectName: subjectName,
+                                        times: daySegments.recordings > 1 ? times : [:])
                         if coming && daySegments.people.isEmpty { UpcomingCardView(card: .people) }
                     } else if !blocks.isEmpty {
                         DayCardsSkeleton()

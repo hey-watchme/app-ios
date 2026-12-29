@@ -21,7 +21,19 @@ struct HeardPerson: Decodable, Identifiable, Equatable {
     let listed: Bool?
     let voice: String?
     let segments: Int?
-    var id: String { name }
+    /// Over a day, the recording a stranger was heard in; nil for someone known, who is one person all day
+    var recordedAt: String? = nil
+    var id: String { name + (recordedAt ?? "") }
+
+    /// Names the analysis gives by the sound of a voice (platform backend/common/segments.py GENERIC). They tell voices
+    /// apart within one recording only: the man "A" of the morning need not be the man "A" of the evening.
+    private static let strangers = [
+        "man_a": "大人の男性A", "man_b": "大人の男性B", "woman_a": "大人の女性A", "woman_b": "大人の女性B",
+        "boy_a": "男の子A", "boy_b": "男の子B", "girl_a": "女の子A", "girl_b": "女の子B", "adult": "大人", "child": "子ども",
+    ]
+    static func isStranger(name: String) -> Bool { strangers.values.contains(name) }
+    /// 不明 is left out: it stands for every voice that could not be placed, not for someone.
+    var isStranger: Bool { listed != true && (Self.strangers[key] != nil || Self.isStranger(name: name)) }
 }
 
 @MainActor
@@ -37,7 +49,7 @@ final class DaySegmentsStore: ObservableObject {
         var kind: String? = nil
         var act: String? = nil
     }
-    private struct Run: Decodable {
+    struct Run: Decodable {
         let recorded_at: String
         let version: String
         let people: [HeardPerson]?
@@ -110,19 +122,27 @@ final class DaySegmentsStore: ObservableObject {
         return counted(fallback)
     }
 
-    private static func merge(_ runs: [Run], rows: [Row]) -> [HeardPerson] {
-        let kept = runs.compactMap(\.people).filter { $0.allSatisfy { $0.segments != nil } }
-        guard kept.count == runs.count, !kept.isEmpty else { return counted(rows.map(\.who)) }
-        var byName: [String: HeardPerson] = [:]
-        for person in kept.flatMap({ $0 }) {
-            let before = byName[person.name]
-            byName[person.name] = HeardPerson(
-                key: person.key, name: person.name, relation: before?.relation ?? person.relation,
-                listed: before?.listed ?? person.listed,
-                voice: (before?.voice ?? "").isEmpty ? person.voice : before?.voice,
-                segments: (before?.segments ?? 0) + (person.segments ?? 0))
+    /// The day's people: someone known is one person over all recordings, a stranger one for each recording.
+    static func merge(_ runs: [Run], rows: [Row]) -> [HeardPerson] {
+        var merged: [String: HeardPerson] = [:]
+        for run in runs.sorted(by: { $0.recorded_at < $1.recorded_at }) {
+            let kept = run.people.flatMap { people in people.allSatisfy { $0.segments != nil } ? people : nil }
+            for person in kept ?? counted(rows.filter { $0.recorded_at == run.recorded_at }.map(\.who)) {
+                var next = person
+                if person.isStranger { next.recordedAt = run.recorded_at }
+                if let before = merged[next.id] {
+                    next = HeardPerson(
+                        key: before.listed == true ? before.key : person.key, name: person.name,
+                        relation: before.relation ?? person.relation, listed: before.listed ?? person.listed,
+                        voice: (before.voice ?? "").isEmpty ? person.voice : before.voice,
+                        segments: (before.segments ?? 0) + (person.segments ?? 0), recordedAt: next.recordedAt)
+                }
+                merged[next.id] = next
+            }
         }
-        return byName.values.sorted { ($0.segments ?? 0) > ($1.segments ?? 0) }
+        return merged.values.sorted {
+            $0.segments != $1.segments ? ($0.segments ?? 0) > ($1.segments ?? 0) : ($0.recordedAt ?? "", $0.name) < ($1.recordedAt ?? "", $1.name)
+        }
     }
 
     private static func counted(_ speakers: [String?]) -> [HeardPerson] {
@@ -314,29 +334,34 @@ struct HomeEventRankingCard: View {
 /// listener and kind, most first. The same segments as the timeline; nothing is grouped.
 struct HomeWhoToWhomCard: View {
     @ObservedObject var store: DaySegmentsStore
+    /// When each recording was made (recorded_at → 9:15), to tell the strangers of different recordings apart
+    var times: [String: String] = [:]
     @State private var showsAll = false
     private static let shown = 8
 
-    private struct Pair: Identifiable {
+    struct Pair: Identifiable {
         let who: String
         let mood: String
         let count: Int
-        var id: String { "\(who)-\(mood)" }
+        /// Set where a stranger takes part: counted for that recording only (HeardPerson.isStranger)
+        let recordedAt: String?
+        var id: String { "\(who)-\(mood)-\(recordedAt ?? "")" }
     }
 
-    private var pairs: [Pair] {
+    static func pairs(_ rows: [DaySegmentsStore.Row]) -> [Pair] {
         var counts: [String: Pair] = [:]
-        for row in store.rows {
+        for row in rows {
             guard let mood = row.mood, mood != "neutral", let to = row.to_whom, !to.isEmpty else { continue }
-            let who = "\(row.who?.isEmpty == false ? row.who! : "不明") → \(to)"
-            let key = "\(who)-\(mood)"
-            counts[key] = Pair(who: who, mood: mood, count: (counts[key]?.count ?? 0) + 1)
+            let from = row.who?.isEmpty == false ? row.who! : "不明"
+            let stranger = HeardPerson.isStranger(name: from) || HeardPerson.isStranger(name: to)
+            let one = Pair(who: "\(from) → \(to)", mood: mood, count: 1, recordedAt: stranger ? row.recorded_at : nil)
+            counts[one.id] = Pair(who: one.who, mood: mood, count: (counts[one.id]?.count ?? 0) + 1, recordedAt: one.recordedAt)
         }
         return counts.values.sorted { $0.count != $1.count ? $0.count > $1.count : $0.id < $1.id }
     }
 
     var body: some View {
-        let list = pairs
+        let list = Self.pairs(store.rows)
         if !list.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -351,10 +376,15 @@ struct HomeWhoToWhomCard: View {
                         RoundedRectangle(cornerRadius: 3).fill(SegmentWords.color(pair.mood))
                             .frame(width: 12, height: 12)
                             .frame(width: 20)
-                        Text(pair.who)
-                            .font(.system(size: 14))
-                            .foregroundColor(.white)
-                            .lineLimit(1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(pair.who)
+                                .font(.system(size: 14))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                            if store.recordings > 1, let time = pair.recordedAt.flatMap({ times[$0] }) {
+                                Text("\(time) の録音").font(.system(size: 11)).foregroundColor(Color(white: 0.55))
+                            }
+                        }
                         Text(SegmentWords.moods[pair.mood] ?? pair.mood)
                             .font(.system(size: 12))
                             .foregroundColor(Color(white: 0.55))
@@ -395,12 +425,14 @@ struct PeopleHeardCard: View {
     var askElsewhere = false
     /// The observed person, to say so when none of the voices was theirs
     var subjectName: String? = nil
+    /// Over a day of several recordings: when each was made (recorded_at → 9:15), said of the strangers in it
+    var times: [String: String] = [:]
 
     static func isSubject(_ person: HeardPerson) -> Bool { person.key == "subject" || person.relation == "観察対象" }
 
     /// Only from people as the analysis kept them: names counted from an old recording's segments do not tell.
     static func lacksSubject(_ people: [HeardPerson]) -> Bool {
-        people.contains { $0.listed != nil } && !people.contains(where: isSubject)
+        !people.isEmpty && people.allSatisfy { $0.listed != nil } && !people.contains(where: isSubject)
     }
 
     static func isUnnamed(_ person: HeardPerson) -> Bool {
@@ -446,6 +478,9 @@ struct PeopleHeardCard: View {
                                 if let relation = person.relation, !relation.isEmpty, relation != person.name {
                                     Text(relation == "観察対象" ? "分析対象" : relation).font(.system(size: 12)).foregroundColor(Color(white: 0.55))
                                 }
+                            }
+                            if let time = person.recordedAt.flatMap({ times[$0] }) {
+                                Text("\(time) の録音").font(.system(size: 12)).foregroundColor(Color(white: 0.55))
                             }
                             if let voice = person.voice, !voice.isEmpty {
                                 Text(voice)
