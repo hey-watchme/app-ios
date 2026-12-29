@@ -17,7 +17,7 @@ struct NotificationView: View {
     private var notifications: [Notification] { inbox.rows }
     @State private var tab: Tab
     @State private var selectedSpot: DashboardTimeBlock?
-    @State private var openedCard: Notification?
+    @State private var openedNotice: Notification?
 
     enum Tab { case announcements, processing }
 
@@ -82,16 +82,9 @@ struct NotificationView: View {
                         ScrollView {
                             LazyVStack(spacing: 0) {
                                 ForEach(notifications) { notification in
-                                    NotificationRow(
-                                        notification: notification,
-                                        onTap: {
-                                            if notification.card != nil {
-                                                openedCard = notification
-                                            } else {
-                                                await inbox.markRead(notification.id, for: member)
-                                            }
-                                        }
-                                    )
+                                    NotificationRow(notification: notification) {
+                                        openedNotice = notification
+                                    }
                                     .disabled(inbox.saving && !notification.isRead)
                                     Rectangle()
                                         .fill(Color.white.opacity(0.08))
@@ -134,12 +127,18 @@ struct NotificationView: View {
             SpotDetailView(subjectId: spot.subjectId, spotData: spot)
                 .environmentObject(dataManager)
         }
-        .fullScreenCover(item: $openedCard) { notice in
+        .fullScreenCover(item: $openedNotice) { notice in
             if let card = notice.card {
                 NoticeCardPage(card: card, next: "閉じる") {
-                    openedCard = nil
+                    openedNotice = nil
                     Task { await inbox.markRead(notice.id, for: member) }
                 }
+            } else {
+                NoticeDetailView(notice: notice)
+                    .onAppear {
+                        // Finish the read even if the user closes the page immediately.
+                        Task { await inbox.markRead(notice.id, for: member) }
+                    }
             }
         }
         // The app is dark throughout; in the light scheme the segmented control drew its
@@ -214,17 +213,49 @@ struct ProcessingLogTab: View {
     }
 }
 
+struct NoticeDetailView: View {
+    @Environment(\.dismiss) private var dismiss
+    let notice: Notification
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(notice.title)
+                        .font(.title2.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    Text(notice.createdAt, format: .dateTime.year().month().day().hour().minute())
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Divider().padding(.vertical, 6)
+                    Text(notice.message)
+                        .font(.body)
+                        .lineSpacing(5)
+                        .textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(20)
+            }
+            .background(Color.darkBase.ignoresSafeArea())
+            .navigationTitle("お知らせ")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    CloseButton { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
 // 通知行のView
 struct NotificationRow: View {
     let notification: Notification
-    let onTap: () async -> Void
-    
+    let onTap: () -> Void
+
     var body: some View {
-        Button(action: {
-            Task {
-                await onTap()
-            }
-        }) {
+        Button(action: onTap) {
             HStack(alignment: .top, spacing: 12) {
                 // 通知アイコン
                 ZStack {
@@ -278,6 +309,10 @@ struct NotificationRow: View {
                         .frame(width: 10, height: 10)
                         .accessibilityHidden(true)
                 }
+                Image(systemName: "chevron.forward")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal)
             .padding(.vertical, 12)
