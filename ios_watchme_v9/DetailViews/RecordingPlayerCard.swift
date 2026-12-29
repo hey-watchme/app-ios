@@ -191,7 +191,7 @@ struct RecordingPlayerCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             DetailCardHeader(icon: "waveform", title: "PLAYBACK", badge: "録音を聞く",
-                             info: "録音を最初から聞けます。下の発言を押すと、そこから再生します。一時保存した音声は、通常3日で削除されます（共有している人を含め、録音の音声を残す設定の場合を除く）。")
+                             info: "録音を最初から聞けます。下の発言を押すと、そこから再生します。当社サーバーの一時保存用の音声は、保存から通常3日で削除されます。自分や共有している人が音声を残す設定の場合は、再生用のコピーを別に保存します。")
 
             // Seek bar and times
             VStack(spacing: 4) {

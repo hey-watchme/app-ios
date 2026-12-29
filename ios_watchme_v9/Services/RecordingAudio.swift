@@ -44,7 +44,7 @@ enum RecordingAudio {
             case .http(403): return "このアカウントでは音声を再生できません。分析対象へのアクセス権をご確認ください。"
             case .http(404): return "この録音に対応する音声が見つかりません。"
             // The server does not say why it is gone, so neither the period nor anyone's choice is named as the cause
-            case .http(410): return "保存期間の終了や削除により、この録音の音声は残っていません。一時保存した音声は、通常3日で削除されます（共有している人を含め、音声を残す設定の場合を除く）。"
+            case .http(410): return "保存期間の終了や削除により、この録音の音声は残っていません。当社サーバーの一時保存用の音声は、保存から通常3日で削除されます。自分や共有している人が音声を残す設定の場合は、再生用のコピーを別に保存します。"
             case .http(429), .http(500...599): return "現在、音声を取得できません。少し待ってからお試しください。"
             case .invalid: return "録音の位置を確認できませんでした。"
             case .connection: return "音声を読み込めませんでした。通信状況を確認して、もう一度お試しください。"
