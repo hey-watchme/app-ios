@@ -9,7 +9,6 @@
 //  Answering is optional; nothing breaks when nobody answers.
 //
 
-import AVFoundation
 import SwiftUI
 
 // MARK: - Entry
@@ -139,9 +138,12 @@ struct QuestionModeView: View {
             header
             if let question = current {
                 Spacer(minLength: 0)
-                card(question)
-                    .id(question.id)
-                    .transition(.asymmetric(insertion: .opacity, removal: .opacity))
+                ViewThatFits(in: .vertical) {
+                    card(question).fixedSize(horizontal: false, vertical: true)
+                    ScrollView { card(question) }
+                }
+                .id(question.id)
+                .transition(.opacity)
                 Spacer(minLength: 0)
                 actions(question)
             } else {
@@ -203,20 +205,33 @@ struct QuestionModeView: View {
                             .font(.system(size: 12).monospacedDigit())
                             .foregroundColor(Color(white: 0.56))
                         Spacer()
-                        if let key = question.context?.audio_key, let start = question.context?.start_sec {
+                        if let start = question.context?.start_sec {
                             Button {
-                                Task { await player.toggle(audioKey: key, at: start) }
+                                player.toggle(subject: question.subject_id, recordedAt: question.recorded_at, at: start)
                             } label: {
-                                Label(player.isPlaying ? "止める" : "前後を聞く",
-                                      systemImage: player.isPlaying ? "stop.fill" : "play.fill")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 4)
-                                    .overlay(Capsule().stroke(Color.white.opacity(0.15), lineWidth: 1))
+                                HStack(spacing: 5) {
+                                    if player.state == .loading {
+                                        ProgressView().controlSize(.small).tint(.white)
+                                    }
+                                    Label(player.state.label, systemImage: player.state.active ? "stop.fill" : "play.fill")
+                                }
+                                .font(.subheadline.weight(.medium))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .overlay(Capsule().stroke(Color.white.opacity(0.25)))
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                             }
-                            .disabled(player.isLoading)
+                            .buttonStyle(.plain)
+                            .accessibilityHint(player.state.active ? "再生または読み込みを停止します" : "発言の前後を再生します")
                         }
+                    }
+                    if case .failed(let message) = player.state {
+                        Label(message, systemImage: "exclamationmark.circle")
+                            .font(.footnote)
+                            .foregroundStyle(.white)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(12)
@@ -487,55 +502,5 @@ struct QuestionModeView: View {
             }
         }
         dismiss()
-    }
-}
-
-// MARK: - Snippet player
-
-/// Plays a few seconds around the moment a question is about, through a short-lived URL from
-/// GET /audio (the API checks the token and the subject membership). In every build: without hearing
-/// the moment, a question often cannot be answered (owner's decision, 2026-11-20).
-@MainActor
-final class QuestionSnippetPlayer: ObservableObject {
-    @Published var isPlaying = false
-    @Published var isLoading = false
-
-    private let serverURL = "https://api.hey-watch.me"
-    private var player: AVPlayer?
-    private var stopTask: Task<Void, Never>?
-
-    func toggle(audioKey: String, at seconds: Double) async {
-        if isPlaying { stop(); return }
-        isLoading = true
-        defer { isLoading = false }
-        guard var components = URLComponents(string: "\(serverURL)/audio"),
-              let bearer = await SupabaseClientManager.shared.bearerToken() else { return }
-        components.queryItems = [URLQueryItem(name: "audio_key", value: audioKey)]
-        guard let requestURL = components.url else { return }
-        var request = URLRequest(url: requestURL)
-        request.setValue(bearer, forHTTPHeaderField: "Authorization")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let urlString = object["url"] as? String, let url = URL(string: urlString) else { return }
-        try? AVAudioSession.sharedInstance().setCategory(.playback)
-        try? AVAudioSession.sharedInstance().setActive(true)
-        let player = AVPlayer(url: url)
-        await player.seek(to: CMTime(seconds: max(0, seconds - 2), preferredTimescale: 600))
-        player.play()
-        self.player = player
-        isPlaying = true
-        stopTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 9_000_000_000)
-            self?.stop()
-        }
-    }
-
-    func stop() {
-        stopTask?.cancel()
-        stopTask = nil
-        player?.pause()
-        player = nil
-        isPlaying = false
     }
 }
