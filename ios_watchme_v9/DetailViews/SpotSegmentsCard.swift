@@ -754,7 +754,7 @@ struct SpotSegmentsCard: View {
                 Spacer()
                 if SavedRecordings.canSave(subjectId: subjectId) {
                     EventPlayButton(id: "\(recordedAt)-segment-\(s.seq)", subjectId: subjectId, recordedAt: recordedAt,
-                                    start: max(0, s.start_sec - 1), end: max(s.end_sec, s.start_sec + 3) + 1)
+                                    start: s.start_sec, end: max(s.end_sec, s.start_sec + 3) + 1, leadIn: 4)
                 }
             }
             if !words.isEmpty {

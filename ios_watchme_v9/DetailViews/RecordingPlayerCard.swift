@@ -4,12 +4,10 @@
 //
 //  The whole recording, played back with the transcript beside it: a seek bar, ±10 s, speed,
 //  and the utterance being spoken highlighted (tap one to play from there). The audio comes
-//  from GET /audio?subject_id&recorded_at&at, the same as an event's play button
-//  (EventAudioPlayer): it answers with the part that holds `at` and where that part starts,
-//  so a seek outside the loaded part asks for the next one. 410 = the audio was deleted.
+//  from the same place as an event's play button (RecordingAudioPlayback), which goes on from one
+//  part of a long recording to the next.
 //
 
-import AVFoundation
 import SwiftUI
 
 /// One speaker turn of the transcript, with its time in the recording.
@@ -67,162 +65,93 @@ final class RecordingPlayer: ObservableObject {
     @Published private(set) var isLoading = false
     /// Seconds from the start of the recording.
     @Published private(set) var currentTime: Double = 0
-    @Published private(set) var errorMessage: String?
-    @Published var rate: Float = 1.0
+    @Published private(set) var failure: RecordingAudio.Failure?
+    @Published private(set) var rate: Float = 1.0
 
     let subjectId: String
     let recordedAt: String
     let duration: Double
+    private let playback: RecordingAudioPlayback
 
-    private let serverURL = "https://api.hey-watch.me"
-    private var player: AVPlayer?
-    private var timeObserver: Any?
-    private var endObserver: NSObjectProtocol?
-    /// Where the loaded part starts in the recording, and how long it is.
-    private var partStart: Double = 0
-    private var partLength: Double = 0
-
-    init(subjectId: String, recordedAt: String, duration: Double) {
+    init(subjectId: String, recordedAt: String, duration: Double, playback: RecordingAudioPlayback? = nil) {
         self.subjectId = subjectId
         self.recordedAt = recordedAt
         self.duration = max(duration, 1)
+        self.playback = playback ?? RecordingAudioPlayback()
     }
 
-    func togglePlay() async {
-        if isPlaying {
+    /// Playing, or on the way to it.
+    var isActive: Bool { isPlaying || isLoading }
+
+    /// Where the play button starts: from the beginning again once the end was reached.
+    var startTime: Double { currentTime >= duration - 0.5 ? 0 : currentTime }
+
+    func togglePlay() {
+        if isActive {
             pause()
         } else {
-            await play(from: currentTime >= duration - 0.5 ? 0 : currentTime)
+            play(from: startTime)
         }
     }
 
     func pause() {
-        player?.pause()
+        playback.stop()
         isPlaying = false
+        isLoading = false
     }
 
     /// Play from `time` (seconds from the start of the recording).
-    func play(from time: Double) async {
+    func play(from time: Double) {
         let target = min(max(time, 0), duration)
-        EventAudioPlayer.shared.stop()
-        if player == nil || target < partStart || target >= partStart + partLength - 0.5 {
-            guard await load(at: target) else { return }
-        }
-        guard let player else { return }
-        await player.seek(to: CMTime(seconds: target - partStart, preferredTimescale: 600),
-                          toleranceBefore: .zero, toleranceAfter: .zero)
         currentTime = target
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-        try? AVAudioSession.sharedInstance().setActive(true)
-        player.playImmediately(atRate: rate)
-        isPlaying = true
-    }
-
-    /// Move without starting playback (while paused), or keep playing from there.
-    func seek(to time: Double) async {
-        if isPlaying {
-            await play(from: time)
-        } else {
-            currentTime = min(max(time, 0), duration)
-            if let player, currentTime >= partStart, currentTime < partStart + partLength {
-                await player.seek(to: CMTime(seconds: currentTime - partStart, preferredTimescale: 600),
-                                  toleranceBefore: .zero, toleranceAfter: .zero)
+        failure = nil
+        playback.start(.init(subject: subjectId, recordedAt: recordedAt, at: target, wantedEnd: duration)) { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .loading:
+                isLoading = true
+                isPlaying = false
+            case .playing:
+                isLoading = false
+                isPlaying = true
+            case .time(let time):
+                currentTime = min(time, duration)
+            case .stopped:
+                pause()
+            case .finished:
+                pause()
+                currentTime = duration
+            case .failed(let failure):
+                pause()
+                self.failure = failure
             }
         }
     }
 
-    func skip(_ seconds: Double) async {
-        await seek(to: currentTime + seconds)
+    /// Move without starting playback (while paused), or keep playing from there.
+    func seek(to time: Double) {
+        if isActive {
+            play(from: time)
+        } else {
+            currentTime = min(max(time, 0), duration)
+            failure = nil
+        }
+    }
+
+    func skip(_ seconds: Double) {
+        seek(to: currentTime + seconds)
     }
 
     func setRate(_ newRate: Float) {
         rate = newRate
-        if isPlaying { player?.rate = newRate }
-    }
-
-    func stop() {
-        player?.pause()
-        if let timeObserver, let player { player.removeTimeObserver(timeObserver) }
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-        timeObserver = nil
-        endObserver = nil
-        player = nil
-        isPlaying = false
-    }
-
-    private func load(at time: Double) async -> Bool {
-        stop()
-        isLoading = true
-        errorMessage = nil
-        defer { isLoading = false }
-        do {
-            let (url, start) = try await playbackURL(at: time)
-            let item = AVPlayerItem(url: url)
-            let player = AVPlayer(playerItem: item)
-            self.player = player
-            partStart = start
-            let length = try? await item.asset.load(.duration).seconds
-            partLength = (length.map { $0.isFinite && $0 > 0 ? $0 : nil } ?? nil) ?? (duration - start)
-            timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
-                                                          queue: .main) { [weak self] t in
-                Task { @MainActor in
-                    guard let self, self.isPlaying else { return }
-                    self.currentTime = min(self.partStart + t.seconds, self.duration)
-                }
-            }
-            endObserver = NotificationCenter.default.addObserver(
-                forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor in await self?.partEnded() }
-            }
-            return true
-        } catch EventAudioPlayer.PlaybackError.deleted {
-            errorMessage = "この録音の音声は保存期間（3日）を過ぎたため、残っていません"
-        } catch {
-            errorMessage = "再生できませんでした: \(error.localizedDescription)"
-        }
-        return false
-    }
-
-    /// The loaded part ran out: go on with the next one, or stop at the end of the recording.
-    private func partEnded() async {
-        let next = partStart + partLength
-        if next < duration - 0.5 {
-            await play(from: next)
-        } else {
-            isPlaying = false
-            currentTime = duration
-        }
-    }
-
-    private func playbackURL(at: Double) async throws -> (URL, Double) {
-        guard let bearer = await SupabaseClientManager.shared.bearerToken() else {
-            throw EventAudioPlayer.PlaybackError.failed(401)
-        }
-        var components = URLComponents(string: "\(serverURL)/audio")!
-        components.queryItems = [
-            URLQueryItem(name: "subject_id", value: subjectId),
-            URLQueryItem(name: "recorded_at", value: recordedAt),
-            URLQueryItem(name: "at", value: String(format: "%.1f", at)),
-        ]
-        // "+" in the time zone must not be read as a space
-        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        var request = URLRequest(url: components.url!)
-        request.setValue(bearer, forHTTPHeaderField: "Authorization")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if status == 410 || status == 404 { throw EventAudioPlayer.PlaybackError.deleted }
-        guard status == 200,
-              let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let urlString = object["url"] as? String,
-              let url = URL(string: urlString) else { throw EventAudioPlayer.PlaybackError.failed(status) }
-        return (url, (object["part_start"] as? NSNumber)?.doubleValue ?? 0)
+        playback.setRate(newRate)
     }
 }
 
 /// The card at the top of the data section.
 struct RecordingPlayerCard: View {
     @StateObject private var player: RecordingPlayer
+    @ObservedObject private var availability = RecordingAudioAvailability.shared
     private let utterances: [TimedUtterance]
     private let speakerColor: (String?) -> Color
     private let roles: [String: String]
@@ -246,6 +175,11 @@ struct RecordingPlayerCard: View {
         self.speakerColor = speakerColor
     }
 
+    /// The audio where the play button would start is known to be gone.
+    private var isGone: Bool {
+        availability.isGone(.init(subject: player.subjectId, recordedAt: player.recordedAt, at: player.startTime))
+    }
+
     private var shownTime: Double { dragTime ?? player.currentTime }
 
     /// The utterance being spoken now, or the last one before it.
@@ -257,17 +191,15 @@ struct RecordingPlayerCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             DetailCardHeader(icon: "waveform", title: "PLAYBACK", badge: "録音を聞く",
-                             info: "録音を最初から聞けます。下の発言を押すと、そこから再生します。音声は録音から3日で消えます（録音の音声を残す設定にしている場合を除く）。")
+                             info: "録音を最初から聞けます。下の発言を押すと、そこから再生します。一時保存した音声は、通常3日で削除されます（共有している人を含め、録音の音声を残す設定の場合を除く）。")
 
             // Seek bar and times
             VStack(spacing: 4) {
                 Slider(value: Binding(get: { shownTime }, set: { dragTime = $0 }),
                        in: 0...player.duration) { editing in
                     if !editing, let target = dragTime {
-                        Task {
-                            await player.seek(to: target)
-                            dragTime = nil
-                        }
+                        player.seek(to: target)
+                        dragTime = nil
                     }
                 }
                 .tint(.accentTeal)
@@ -288,22 +220,25 @@ struct RecordingPlayerCard: View {
             // Controls
             HStack(spacing: 28) {
                 Spacer()
-                Button { Task { await player.skip(-10) } } label: {
+                Button { player.skip(-10) } label: {
                     Image(systemName: "gobackward.10").font(.system(size: 22))
                 }
-                Button { Task { await player.togglePlay() } } label: {
+                Button { player.togglePlay() } label: {
                     Group {
                         if player.isLoading {
                             ProgressView().tint(.accentTeal)
                         } else {
                             Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                                 .font(.system(size: 44))
+                                .foregroundColor(isGone && !player.isActive ? Color(white: 0.4) : .accentTeal)
                         }
                     }
                     .frame(width: 48, height: 48)
                 }
-                .accessibilityLabel(player.isPlaying ? "一時停止" : "再生")
-                Button { Task { await player.skip(10) } } label: {
+                .accessibilityLabel(player.isActive ? "一時停止" : "再生")
+                .accessibilityValue(isGone ? "音声は残っていません" : "")
+                .accessibilityHint(isGone ? "再生できない理由を表示します" : "")
+                Button { player.skip(10) } label: {
                     Image(systemName: "goforward.10").font(.system(size: 22))
                 }
                 Spacer()
@@ -325,11 +260,18 @@ struct RecordingPlayerCard: View {
                 }
             }
 
-            if let message = player.errorMessage {
-                Text(message)
-                    .font(.system(size: 12))
-                    .foregroundColor(.accentCoral)
-                    .fixedSize(horizontal: false, vertical: true)
+            if let failure = player.failure {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(failure.localizedDescription)
+                        .font(.system(size: 12))
+                        .foregroundColor(failure.isGone ? Color(white: 0.75) : .accentCoral)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if failure.canRetry {
+                        Button("もう一度") { player.togglePlay() }
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(.accentTeal)
+                    }
+                }
             }
 
             // Who speaks (labels from the transcription, people from the listener) and the model
@@ -376,7 +318,8 @@ struct RecordingPlayerCard: View {
             }
         }
         .detailCard()
-        .onDisappear { player.stop() }
+        .checksAudio(subject: player.subjectId, recordedAt: player.recordedAt, at: player.startTime)
+        .onDisappear { player.pause() }
     }
 
     /// Fades the transcript to black at an edge that has more to scroll, so it reads as a list that goes on.
@@ -449,7 +392,7 @@ struct RecordingPlayerCard: View {
     private func utteranceRow(_ u: TimedUtterance, isCurrent: Bool) -> some View {
         Button {
             followsPlayback = true
-            Task { await player.play(from: u.start) }
+            player.play(from: u.start)
         } label: {
             HStack(alignment: .top, spacing: 8) {
                 Text(clock(u.start))

@@ -4,15 +4,15 @@
 //
 //  Keeping the audio for playback (opt-in, per account): whether the audio of the user's
 //  recordings is kept so that a counted event can be played back where it happened.
-//  Without it, audio is deleted 3 days after recording and can be played back only
-//  within those days. Asked once after sign-in, changeable in My Page. The server keeps
-//  the choice (account API /account/audio-keep, platform migration 20261120020000).
+//  Without it, audio is deleted about 3 days after it was stored and can be played back only
+//  within those days, unless someone the subject is shared with keeps it. Asked once after
+//  sign-in, changeable in My Page. The server keeps the choice (account API /account/audio-keep, platform migration 20261120020000).
 //
 
 import SwiftUI
 
 enum AudioKeepInfo {
-    static let policyVersion = "audio-keep-v1-2026-11-20"
+    static let policyVersion = "audio-keep-v2-2026-12-30"
 
     static let title = "録音の音声を残す（任意）"
 
@@ -20,7 +20,7 @@ enum AudioKeepInfo {
 
     static let points: [String] = [
         "言葉だけでは分からない言い方や雰囲気を、あとから確かめられます。振り返りや、相談のときの材料に使えます。",
-        "残さない場合、音声は録音から3日で削除されます。3日のあいだは再生でき、そのあとは文字起こしと分析結果だけが残ります。",
+        "残さない場合、一時保存した音声は通常3日で削除されます。それまでは再生でき、そのあとは文字起こしと分析結果だけが残ります（同じ分析対象を共有している別のアカウントが残している場合、その分析対象の音声は残ります）。",
         "録音には、ご家族やお子さまの声が含まれます。保護者として、録音に含まれる方の了解を得たうえで選んでください。",
         "マイページでいつでも変えられます。残すのをやめると、それまでに残した音声は削除されます（同じ分析対象を共有している別のアカウントが残している場合、その分析対象の音声は残ります）。",
         "アカウントや分析対象を削除したときも、残した音声は削除されます。",
@@ -42,18 +42,24 @@ final class AudioKeepStore: ObservableObject {
 
     private let network = NetworkManager()
 
+    /// Moves on when the account or the setting changes; an answer asked for before that is dropped.
+    private var generation: Int { RecordingAudioAvailability.shared.generation }
+
     /// After sign-in: ask when the user has never decided. Called once the member's profile is there, and
     /// cancelled when the account changes, so an answer about one account never shows for another.
     func syncAfterSignIn(isAnonymous: Bool) async {
         state = nil
         showPrompt = false
-        guard !isAnonymous, let current = try? await network.fetchAudioKeep(), !Task.isCancelled else { return }
+        let asked = generation
+        guard !isAnonymous, let current = try? await network.fetchAudioKeep(),
+              !Task.isCancelled, asked == generation else { return }
         state = current
         showPrompt = !current.decided
     }
 
     func refresh() async {
-        if let current = try? await network.fetchAudioKeep() {
+        let asked = generation
+        if let current = try? await network.fetchAudioKeep(), asked == generation {
             state = current
         }
     }
@@ -64,7 +70,12 @@ final class AudioKeepStore: ObservableObject {
     }
 
     func set(_ keep: Bool) async throws {
-        state = try await network.setAudioKeep(keep)
+        let asked = generation
+        // Also when it fails: the server may have changed it before the answer was lost
+        defer { if asked == generation { RecordingAudio.reset() } }
+        let saved = try await network.setAudioKeep(keep)
+        guard asked == generation else { return }
+        state = saved
         showPrompt = false
     }
 }
@@ -135,7 +146,7 @@ struct AudioKeepPromptView: View {
                         Button("あとで決める") { store.postpone() }
                             .frame(maxWidth: .infinity)
                             .disabled(isSaving)
-                        Text("決めるまでは、残さない場合と同じく、音声は録音から3日で削除されます。次にアプリを開いたときに、もう一度おたずねします。")
+                        Text("決めるまでは、残さない場合と同じく、一時保存した音声は通常3日で削除されます。次にアプリを開いたときに、もう一度おたずねします。")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
@@ -220,7 +231,7 @@ struct AudioKeepRow: View {
                 Task { await save(false) }
             }
         } message: {
-            Text("これまでに残した音声は削除され、出来事を再生できなくなります。今後の音声は、録音から3日で削除されます。")
+            Text("これまでに残した音声は削除されます（同じ分析対象を共有している別のアカウントが残している場合を除く）。今後の音声は、一時保存してから通常3日で削除され、そのあとは再生できなくなります。")
         }
         .sheet(isPresented: $showDetails) {
             NavigationStack {

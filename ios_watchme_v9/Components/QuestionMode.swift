@@ -129,6 +129,7 @@ struct QuestionModeView: View {
     @State private var sending = false
     @State private var sendError: String?
     @StateObject private var player = QuestionSnippetPlayer()
+    @ObservedObject private var availability = RecordingAudioAvailability.shared
 
     private var done: Bool { index >= questions.count }
     private var current: FamilyQuestion? { done ? nil : questions[index] }
@@ -206,6 +207,9 @@ struct QuestionModeView: View {
                             .foregroundColor(Color(white: 0.56))
                         Spacer()
                         if let start = question.context?.start_sec {
+                            // Grey when the audio is known to be gone; pressing it says why
+                            let isGone = !player.state.active && availability.isGone(
+                                .init(subject: question.subject_id, recordedAt: question.recorded_at ?? "", at: start))
                             Button {
                                 player.toggle(subject: question.subject_id, recordedAt: question.recorded_at, at: start)
                             } label: {
@@ -216,19 +220,22 @@ struct QuestionModeView: View {
                                     Label(player.state.label, systemImage: player.state.active ? "stop.fill" : "play.fill")
                                 }
                                 .font(.subheadline.weight(.medium))
-                                .foregroundColor(.white)
+                                .foregroundColor(isGone ? Color(white: 0.5) : .white)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)
-                                .overlay(Capsule().stroke(Color.white.opacity(0.25)))
+                                .overlay(Capsule().stroke(Color.white.opacity(isGone ? 0.12 : 0.25)))
                                 .frame(minHeight: 44)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityHint(player.state.active ? "再生または読み込みを停止します" : "発言の前後を再生します")
+                            .accessibilityValue(isGone ? "音声は残っていません" : "")
+                            .accessibilityHint(player.state.active ? "再生または読み込みを停止します"
+                                               : isGone ? "再生できない理由を表示します" : "発言の前後を再生します")
+                            .checksAudio(subject: question.subject_id, recordedAt: question.recorded_at, at: start)
                         }
                     }
-                    if case .failed(let message) = player.state {
-                        Label(message, systemImage: "exclamationmark.circle")
+                    if case .failed(let failure) = player.state {
+                        Label(failure.localizedDescription, systemImage: failure.isGone ? "info.circle" : "exclamationmark.circle")
                             .font(.footnote)
                             .foregroundStyle(.white)
                             .fixedSize(horizontal: false, vertical: true)

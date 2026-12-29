@@ -206,6 +206,8 @@ struct SpotDetailView: View {
                 WebReportSheet(url: url)
             }
         }
+        // Only an opened recording asks ahead whether its audio is still there
+        .environment(\.checksRecordingAudio, true)
         // This screen opens as a sheet, over the app's own toast layer: show toasts here too,
         // so that a failed save is reported where it happened, not after the sheet closes.
         .overlay { ToastOverlay(toastManager: ToastManager.shared) }

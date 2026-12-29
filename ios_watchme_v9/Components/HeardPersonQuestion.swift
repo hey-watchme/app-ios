@@ -43,7 +43,7 @@ struct HeardPersonQuestionView: View {
                             Text("「\(line.said_text ?? line.text ?? "")」").font(.system(size: 14))
                             Spacer(minLength: 0)
                             EventPlayButton(id: "who-\(recordedAt)-\(line.seq)", subjectId: subject.subjectId, recordedAt: recordedAt,
-                                            start: max(0, line.start_sec - 1), end: line.end_sec + 1)
+                                            start: line.start_sec, end: line.end_sec + 1, leadIn: 4)
                         }
                         .padding(12)
                         .background(RoundedRectangle(cornerRadius: 10).fill(Color.darkElevated))

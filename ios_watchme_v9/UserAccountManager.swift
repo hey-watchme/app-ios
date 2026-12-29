@@ -79,7 +79,17 @@ enum UserAuthState: Equatable {
 class UserAccountManager: ObservableObject {
     @Published var authState: UserAuthState = .unauthenticated
     @Published var isAuthenticated: Bool = false
-    @Published var currentUser: SupabaseUser? = nil
+    @Published var currentUser: SupabaseUser? = nil {
+        didSet {
+            // Another account (not a refreshed token): what the last one could play must not reach this one
+            guard oldValue?.id != currentUser?.id else { return }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { RecordingAudio.reset() }
+            } else {
+                Task { @MainActor in RecordingAudio.reset() }
+            }
+        }
+    }
     @Published var authError: String? = nil
     @Published var signUpSuccess: Bool = false
     @Published var isLoading: Bool = false
