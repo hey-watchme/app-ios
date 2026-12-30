@@ -18,6 +18,7 @@ struct AccountSettingsView: View {
     @State private var showAboutApp = false
     @State private var showTermsOfService = false
     @State private var showPrivacyPolicy = false
+    @State private var showUnsentHelp = false
     @State private var showDeleteAccountConfirmation = false
     @State private var isDeletingAccount = false
     @State private var deleteAccountError: String?
@@ -97,6 +98,19 @@ struct AccountSettingsView: View {
 
                 // サポート
                 Section {
+                    HStack {
+                        Label("以前のバージョンの未送信録音", systemImage: "questionmark.circle")
+                            .foregroundColor(.primary)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .foregroundColor(.secondary)
+                            .font(.system(size: 14))
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        showUnsentHelp = true
+                    }
+
                     HStack {
                         Label("お問い合わせ", systemImage: "envelope")
                             .foregroundColor(.primary)
@@ -219,6 +233,9 @@ struct AccountSettingsView: View {
                 TermsOfServiceView()
                     .preferredColorScheme(.light)
             }
+            .sheet(isPresented: $showUnsentHelp) {
+                OldUnsentRecordingsHelpView(contact: supportMailURL)
+            }
             .sheet(isPresented: $showPrivacyPolicy) {
                 PrivacyPolicyView()
                     .preferredColorScheme(.light)
@@ -297,6 +314,44 @@ struct AccountSettingsView: View {
             isDeletingAccount = false
             showDeleteAccountError = true
         }
+    }
+}
+
+/// 以前のバージョンで送り終わらなかった録音の扱い。誰にでも同じ説明を出し、この端末に該当する録音があるかどうかには触れない。
+struct OldUnsentRecordingsHelpView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    let contact: URL?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Text("以前のバージョンのアプリで録音・取り込みをして、送信が終わらないまま残った音声は、録音した会員を確認できない場合があります。")
+                    Text("確認できない音声は、ほかの方の録音を誤って送らないように、送信せず端末に保管します。アプリが自動で削除することはありません。")
+                    Text("アプリを端末から削除すると、保管中の音声も失われます。以前の録音が見当たらないときは、アプリを削除せずにサポートへご相談ください。")
+                    Text("この説明はすべての方に表示しています。この端末に該当する録音があるかどうかを示すものではありません。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if let contact {
+                        Button { openURL(contact) } label: {
+                            Label("サポートに相談する", systemImage: "envelope")
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(20)
+            }
+            .background(Color.darkBase.ignoresSafeArea())
+            .navigationTitle("以前の未送信録音")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    CloseButton { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
     }
 }
 
