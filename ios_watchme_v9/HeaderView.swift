@@ -26,6 +26,8 @@ struct HeaderView: View {
         userAccountManager.authState.isAuthenticated ? userAccountManager.currentUser?.profile?.userId : nil
     }
     private var unreadNotificationCount: Int { inbox.member == noticeMember ? inbox.unread : 0 }
+    /// Nothing could be read yet, which must not look like nothing unread
+    private var unreadUnknown: Bool { inbox.member == noticeMember && inbox.loadFailed && inbox.rows.isEmpty }
     private let glassBaseOpacity: Double = 0.56
     private let glassMaterialOpacity: Double = 0.35
     
@@ -88,8 +90,19 @@ struct HeaderView: View {
         }
         .task(id: noticeMember) { await inbox.start(noticeMember) }
         .onChange(of: noticeMember) { _, _ in showNotificationSheet = false }
-        .onReceive(NotificationCenter.default.publisher(for: .noticeArrived)) { _ in
-            Task { await inbox.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: .noticeArrived)) { event in
+            Task {
+                if let read = event.object as? NoticeRead {
+                    await inbox.confirmRead(read.id, for: read.member)
+                } else {
+                    await inbox.refresh()
+                }
+            }
+        }
+        .onReceive(inbox.$rows) { rows in
+            // A card read in the list does not open by itself any more
+            guard let member = inbox.member else { return }
+            NoticeCardQueue.shared.forget(Set(rows.filter(\.isRead).map(\.id)), for: member)
         }
         .onReceive(NotificationCenter.default.publisher(for: .openNotices)) { _ in
             guard noticeMember != nil else { return }
@@ -255,13 +268,13 @@ struct HeaderView: View {
                             .fill(Color.white.opacity(0.08))
                     )
 
-                if unreadNotificationCount > 0 {
-                    Text(unreadNotificationCount > 99 ? "99+" : String(unreadNotificationCount))
+                if unreadNotificationCount > 0 || unreadUnknown {
+                    Text(unreadUnknown ? "!" : unreadNotificationCount > 99 ? "99+" : String(unreadNotificationCount))
                         .font(.system(size: 12, weight: .bold).monospacedDigit())
                         .foregroundStyle(.white)
                         .padding(.horizontal, 4)
                         .frame(minWidth: 20, minHeight: 20)
-                        .background(Color(red: 0.84, green: 0.08, blue: 0.14), in: Capsule())
+                        .background(unreadUnknown ? Color.gray : Color(red: 0.84, green: 0.08, blue: 0.14), in: Capsule())
                         .overlay(Capsule().stroke(Color.darkBase, lineWidth: 1))
                         .fixedSize()
                         .offset(x: 7, y: -4)

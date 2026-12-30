@@ -394,7 +394,8 @@ struct JoinSubjectSheet: View {
     var onJoined: () -> Void = {}
 
     @State private var cameraAllowed: Bool? = nil
-    @State private var isJoining = false
+    @EnvironmentObject private var recordingStore: RecordingStore
+    @StateObject private var invite = InviteConfirmation()
     @State private var errorMessage: String? = nil
 
     var body: some View {
@@ -402,6 +403,9 @@ struct JoinSubjectSheet: View {
             ZStack {
                 Color.black.ignoresSafeArea()
                 switch cameraAllowed {
+                case _ where invite.request != nil:
+                    InviteConfirmationView(invite: invite, accountName: userAccountManager.currentUser?.profile?.name,
+                                           accountEmail: userAccountManager.currentUser?.email, onAccept: join)
                 case .some(true):
                     QRScannerView { text in handle(text) }
                         .ignoresSafeArea()
@@ -424,20 +428,20 @@ struct JoinSubjectSheet: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     CloseButton { dismiss() }
+                        .disabled(invite.phase == .joining)
                 }
             }
         }
         .task { await askCamera() }
+        .interactiveDismissDisabled(invite.phase == .joining)
+        .onChange(of: userAccountManager.currentUser?.id) { _, id in invite.memberChanged(to: id) }
     }
 
     private var overlay: some View {
         VStack {
             Spacer()
             VStack(spacing: 8) {
-                if isJoining {
-                    ProgressView().tint(.white)
-                    Text("追加しています…")
-                } else if let errorMessage {
+                if let errorMessage {
                     Text(errorMessage)
                         .foregroundColor(.accentCoral)
                     Button("もう一度読む") { self.errorMessage = nil }
@@ -465,28 +469,29 @@ struct JoinSubjectSheet: View {
     }
 
     private func handle(_ text: String) {
-        guard !isJoining, errorMessage == nil else { return }
+        guard invite.request == nil, errorMessage == nil else { return }
         guard let code = SubjectInvite.code(in: text) else {
             errorMessage = "WatchMe の招待の QR ではありません"
             return
         }
         guard let userId = userAccountManager.currentUser?.id else { return }
-        isJoining = true
         HapticManager.shared.playSelectionHaptic()
+        invite.ask(code: code, member: userId)
+    }
+
+    private func join() {
         Task {
-            do {
-                let name = try await subjectManager.join(code: code, userId: userId)
-                await MainActor.run {
-                    toastManager.showSuccess(title: "\(name)を追加しました")
-                    dismiss()
-                    onJoined()
+            guard let name = await invite.accept(
+                as: userAccountManager.currentUser?.id, isRecording: recordingStore.state.isRecording,
+                join: { code, member in
+                    try await subjectManager.join(code: code, userId: member) {
+                        userAccountManager.currentUser?.id == member
+                    }
                 }
-            } catch {
-                await MainActor.run {
-                    isJoining = false
-                    errorMessage = error.localizedDescription
-                }
-            }
+            ) else { return }
+            toastManager.showSuccess(title: "\(name)を追加しました")
+            dismiss()
+            onJoined()
         }
     }
 }

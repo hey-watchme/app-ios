@@ -94,6 +94,14 @@ struct MainAppView: View {
     @State private var recordingTarget: RecordingTarget?
     @State private var aiConsentGranted = false
     @ObservedObject private var noticeCards = NoticeCardQueue.shared
+    @ObservedObject private var audioKeep = AudioKeepStore.shared
+    /// The first steps could not be read, and the person chose to go on without them
+    @State private var firstRunPostponed = false
+    @State private var firstRunRetrying = false
+    @StateObject private var invite = InviteConfirmation()
+    @State private var inviteWindow = InviteWindow()
+    /// An invite opened while the app is still finding out who is signed in
+    @State private var heldInvite: String?
     @State private var showMicTip = false
     @AppStorage("has_seen_mic_tip") private var hasSeenMicTip = false
 
@@ -125,6 +133,22 @@ struct MainAppView: View {
 
     private var isGuest: Bool { !userAccountManager.authState.isAuthenticated }
 
+    private var member: String? { isGuest ? nil : userAccountManager.currentUser?.profile?.userId }
+
+    private var firstRunStep: FirstRunStep {
+        FirstRunStep(member: member, cards: noticeCards, audioKeep: audioKeep)
+    }
+
+    private var showsFirstRunRetry: Bool {
+        guard let member, !firstRunPostponed, !FirstRunStep.isDone(for: member) else { return false }
+        return firstRunStep == .failed || (firstRunRetrying && firstRunStep == .loading)
+    }
+
+    /// The question about an invite waits for the first steps; it never covers them.
+    private var showsInvite: Bool {
+        invite.request != nil && (firstRunStep == .ready || firstRunStep == .failed)
+    }
+
     var body: some View {
         ZStack {
             // メインコンテンツ
@@ -133,15 +157,18 @@ struct MainAppView: View {
             // グローバルトーストオーバーレイ（最前面）
             ToastOverlay(toastManager: toastManager)
 
-            if let item = noticeCards.items.first, userAccountManager.authState.isAuthenticated {
-                NoticeCardPage(card: item.card, next: noticeCards.items.count > 1 ? "次へ" : "はじめる") {
-                    withAnimation(.easeInOut(duration: 0.3)) { noticeCards.closeFirst() }
+            if firstRunStep == .cards, let item = noticeCards.items.first {
+                NoticeCardPage(card: item.card, next: noticeCards.items.count > 1 ? "次へ" : "はじめる",
+                               saving: noticeCards.saving, saveFailed: noticeCards.saveFailed,
+                               onLater: { noticeCards.postponeFirst() }) {
+                    Task { await noticeCards.closeFirst() }
                 }
                 .id(item.id)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .zIndex(2)
             }
         }
+        .animation(.easeInOut(duration: 0.3), value: noticeCards.items.first?.id)
     }
 
     // MARK: - Extracted Views
@@ -199,6 +226,15 @@ struct MainAppView: View {
             .overlay(alignment: .bottom) {
                 // The banner sits on top of the footer with its own gap, never under it.
                 VStack(spacing: 10) {
+                    if showsFirstRunRetry {
+                        FirstRunRetryBanner(
+                            isRetrying: firstRunRetrying,
+                            onRetry: { Task { await retryFirstRun() } },
+                            onLater: { firstRunPostponed = true }
+                        )
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+
                     if showSampleBanner {
                         SampleModeBanner(
                             isGuest: isGuest,
@@ -224,6 +260,7 @@ struct MainAppView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 8)
                 .animation(.easeInOut(duration: 0.25), value: showSampleBanner)
+                .animation(.easeInOut(duration: 0.25), value: showsFirstRunRetry)
             }
             .overlay {
                 if showSampleIntro && isGuest {
@@ -345,13 +382,42 @@ struct MainAppView: View {
                 sampleModeEntered = false
             }
         }
-        .task(id: userAccountManager.currentUser?.profile?.userId) {
-            await noticeCards.load(userId: userAccountManager.currentUser?.profile?.userId)
+        .task(id: member) {
+            // Never replay an opt-in queued by an older build.
+            UserDefaults.standard.removeObject(forKey: "pendingResearchConsent")
+            firstRunPostponed = false
+            firstRunRetrying = false
+            async let cards: Void = noticeCards.load(userId: member)
+            async let choice: Void = audioKeep.syncAfterSignIn(member: member, isAnonymous: userAccountManager.isAnonymousUser)
+            _ = await (cards, choice)
         }
-        .onChange(of: noticeCards.isSettled) { _, settled in
-            if settled, !hasSeenMicTip, userAccountManager.authState.isAuthenticated {
+        .onChange(of: firstRunStep) { _, step in
+            guard step == .ready, let member else {
+                showMicTip = false
+                return
+            }
+            FirstRunStep.setDone(for: member)
+            if !hasSeenMicTip {
                 withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { showMicTip = true }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            Task { await retryFirstRun() }
+        }
+        .onChange(of: userAccountManager.currentUser?.id) { _, id in invite.memberChanged(to: id) }
+        .onChange(of: userAccountManager.isCheckingAuthStatus) { _, checking in
+            guard !checking, let code = heldInvite else { return }
+            heldInvite = nil
+            askToJoin(code: code)
+        }
+        .onChange(of: showsInvite) { _, shows in
+            guard shows else {
+                inviteWindow.hide()
+                return
+            }
+            inviteWindow.show(InviteConfirmationView(
+                invite: invite, accountName: userAccountManager.currentUser?.profile?.name,
+                accountEmail: userAccountManager.currentUser?.email, onAccept: joinInvited))
         }
         .onChange(of: userAccountManager.shouldResetToWelcome) { oldValue, newValue in
             if newValue == true {
@@ -367,10 +433,19 @@ struct MainAppView: View {
             }
         }
         .onOpenURL { url in
-            print("🔗 [MainAppView] URL受信: \(url)")
+            // Never log the URL: it carries an invite code or sign-in tokens
+            print("🔗 [MainAppView] URL受信")
             // An invite QR read with the Camera app opens watchme://invite?code=...
-            if let code = SubjectInvite.code(in: url.absoluteString) {
-                joinFromLink(code: code)
+            if url.host == "invite" {
+                guard let code = SubjectInvite.code(in: url.absoluteString) else {
+                    toastManager.showError(title: "招待を受けられません", subtitle: "WatchMe の招待の QR ではありません")
+                    return
+                }
+                if userAccountManager.isCheckingAuthStatus {
+                    heldInvite = code
+                } else {
+                    askToJoin(code: code)
+                }
                 return
             }
             Task {
@@ -379,8 +454,19 @@ struct MainAppView: View {
         }
     }
 
-    /// Join a shared subject from an opened invite link.
-    private func joinFromLink(code: String) {
+    /// Read again what is missing of the first steps.
+    private func retryFirstRun() async {
+        guard let member, firstRunStep == .failed, !firstRunRetrying else { return }
+        firstRunRetrying = true
+        if noticeCards.phase == .failed { await noticeCards.load(userId: member) }
+        if self.member == member, audioKeep.question == .failed {
+            await audioKeep.syncAfterSignIn(member: member, isAnonymous: userAccountManager.isAnonymousUser)
+        }
+        firstRunRetrying = false
+    }
+
+    /// An opened invite link only asks; joining waits for the answer.
+    private func askToJoin(code: String) {
         guard let userId = userAccountManager.currentUser?.id, !isGuest else {
             toastManager.showError(title: "招待を受けられません", subtitle: "ログインしてから、もう一度 QR を読んでください")
             return
@@ -389,13 +475,20 @@ struct MainAppView: View {
             toastManager.showError(title: "録音中です", subtitle: "録音を止めてから、もう一度 QR を読んでください")
             return
         }
+        invite.ask(code: code, member: userId)
+    }
+
+    private func joinInvited() {
         Task {
-            do {
-                let name = try await subjectManager.join(code: code, userId: userId)
-                await MainActor.run { toastManager.showSuccess(title: "\(name)を追加しました") }
-            } catch {
-                await MainActor.run { toastManager.showError(title: "招待を受けられませんでした", subtitle: error.localizedDescription) }
-            }
+            guard let name = await invite.accept(
+                as: userAccountManager.currentUser?.id, isRecording: recordingStore.state.isRecording,
+                join: { code, member in
+                    try await subjectManager.join(code: code, userId: member) {
+                        userAccountManager.currentUser?.id == member
+                    }
+                }
+            ) else { return }
+            toastManager.showSuccess(title: "\(name)を追加しました")
         }
     }
 

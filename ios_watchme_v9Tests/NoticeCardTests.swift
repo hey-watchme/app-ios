@@ -23,23 +23,78 @@ struct NoticeCardTests {
         let welcome = try notice(#"{"card":"welcome"}"#, at: 1)
         let old = try notice(#"{"kind":"welcome"}"#, at: 0)
         var read: [UUID] = []
-        let queue = NoticeCardQueue(fetch: { _ in [grant, old, welcome] }, markRead: { id, _ in read.append(id) })
+        let queue = NoticeCardQueue(fetch: { _ in [grant, old, welcome] }, markRead: { notice, _ in read.append(notice.id) })
         await queue.load(userId: "u")
         #expect(queue.items.map { $0.id } == [welcome.id, grant.id])
         #expect(!queue.isSettled)
-        queue.closeFirst()
+        await queue.closeFirst()
         #expect(!queue.isSettled)
-        queue.closeFirst()
+        await queue.closeFirst()
         #expect(queue.isSettled)
-        for _ in 0..<100 where read.count < 2 { await Task.yield() }
-        #expect(Set(read) == [welcome.id, grant.id])
+        #expect(read == [welcome.id, grant.id])
     }
 
-    @Test func aFailureDoesNotHoldTheAppBack() async {
-        let queue = NoticeCardQueue(fetch: { _ in throw URLError(.timedOut) }, markRead: { _, _ in })
+    @Test func aFailedLoadIsNotNothingToShow() async throws {
+        let welcome = try notice(#"{"card":"welcome"}"#, at: 1)
+        var offline = true
+        let queue = NoticeCardQueue(fetch: { _ in
+            if offline { throw URLError(.timedOut) }
+            return [welcome]
+        }, markRead: { _, _ in })
         await queue.load(userId: "u")
-        #expect(queue.isSettled && queue.items.isEmpty)
+        #expect(queue.phase == .failed && !queue.isSettled)
+        offline = false
+        await queue.load(userId: "u")
+        #expect(queue.items.map(\.id) == [welcome.id])
         await queue.load(userId: nil)
+        #expect(!queue.isSettled && queue.items.isEmpty)
+    }
+
+    @Test func aCardStaysUntilItIsSavedAsRead() async throws {
+        var rows = [try notice(#"{"card":"welcome"}"#, at: 1), try notice(#"{"card":"grant","minutes":30}"#, at: 2)]
+        var offline = true
+        let queue = NoticeCardQueue(fetch: { _ in rows }, markRead: { notice, _ in
+            if offline { throw URLError(.notConnectedToInternet) }
+            rows.removeAll { $0.id == notice.id }
+        })
+        await queue.load(userId: "u")
+        let first = queue.items[0].id, second = queue.items[1].id
+        await queue.closeFirst()
+        #expect(queue.saveFailed && !queue.saving && queue.items.first?.id == first)
+        offline = false
+        await queue.closeFirst()
+        #expect(!queue.saveFailed && queue.items.map(\.id) == [second])
+        // Put off: over for now, still unread at the next start
+        offline = true
+        await queue.closeFirst()
+        queue.postponeFirst()
+        #expect(queue.isSettled && !queue.saveFailed)
+        await queue.load(userId: "u")
+        #expect(queue.items.map(\.id) == [second])
+        // Read in the list instead
+        queue.forget([second], for: "other")
         #expect(!queue.isSettled)
+        queue.forget([second], for: "u")
+        #expect(queue.isSettled)
+    }
+
+    @Test func aSaveOfThePreviousMemberChangesNothing() async throws {
+        let mine = try notice(#"{"card":"welcome"}"#, at: 1), theirs = try notice(#"{"card":"welcome"}"#, at: 1)
+        var pending: CheckedContinuation<Void, Error>?
+        for fails in [false, true] {
+            let queue = NoticeCardQueue(fetch: { $0 == "a" ? [mine] : [theirs] }, markRead: { _, user in
+                #expect(user == "a")
+                try await withCheckedThrowingContinuation { pending = $0 }
+            })
+            await queue.load(userId: "a")
+            let save = Task { await queue.closeFirst() }
+            while pending == nil { await Task.yield() }
+            await queue.closeFirst()  // a second press does nothing
+            await queue.load(userId: "b")
+            if fails { pending?.resume(throwing: URLError(.timedOut)) } else { pending?.resume() }
+            pending = nil
+            await save.value
+            #expect(queue.items.map(\.id) == [theirs.id] && !queue.saveFailed && !queue.saving)
+        }
     }
 }

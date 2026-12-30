@@ -99,17 +99,16 @@ struct NoticeInboxTests {
         let owner = member.uuidString
         var rows = [welcome]
         let inbox = NoticeInbox(fetch: { _ in rows }, write: { _, _ in Issue.record("Unexpected list write") })
-        let queue = NoticeCardQueue(fetch: { _ in rows }, markRead: { id, user in
-            guard user == owner, id == welcome.id else { return }
+        let queue = NoticeCardQueue(fetch: { _ in rows }, markRead: { notice, user in
+            guard user == owner, notice.id == welcome.id else { return }
             welcome.isRead = true
             rows = [welcome]
         })
         await inbox.start(owner)
         await queue.load(userId: owner)
         #expect(inbox.unread == 1 && !welcome.isRead)
-        queue.closeFirst()
-        for _ in 0..<100 where !welcome.isRead { await Task.yield() }
-        await inbox.refresh()
+        await queue.closeFirst()
+        await inbox.confirmRead(welcome.id, for: owner)
         #expect(inbox.unread == 0)
         rows.insert(try row(nil, type: "global"), at: 0)
         await inbox.refresh()
@@ -131,5 +130,46 @@ struct NoticeInboxTests {
         pending?.resume()
         await write.value
         #expect(inbox.unread == 1 && !inbox.saving)
+    }
+
+    @Test func aCardSavedAsReadShowsEvenWhenTheListCannotBeReadAgain() async throws {
+        let owner = member.uuidString
+        let card = try row(member, card: true), other = try row(member)
+        var offline = false
+        let inbox = NoticeInbox(fetch: { _ in
+            if offline { throw URLError(.timedOut) }
+            return [card, other]
+        }, write: { _, _ in })
+        await inbox.start(owner)
+        offline = true
+        await inbox.confirmRead(card.id, for: UUID().uuidString)
+        #expect(inbox.unread == 2)
+        await inbox.confirmRead(card.id, for: owner)
+        #expect(inbox.unread == 1 && inbox.loadFailed)
+    }
+
+    @Test func retryWritesOnlyWhatFailedAndALostAnswerIsNoFailure() async throws {
+        let owner = member.uuidString
+        var rows = [try row(member), try row(nil, type: "global")]
+        var offline = true, arrives = false
+        var written: [[UUID]] = []
+        let inbox = NoticeInbox(fetch: { _ in rows }, write: { _, targets in
+            written.append(targets.map(\.id))
+            if !offline || arrives {
+                for i in rows.indices where targets.contains(where: { $0.id == rows[i].id }) { rows[i].isRead = true }
+            }
+            if offline { throw URLError(.networkConnectionLost) }
+        })
+        await inbox.start(owner)
+        await inbox.markRead(rows[0].id, for: owner)
+        #expect(inbox.writeFailed && inbox.unread == 2)
+        offline = false
+        await inbox.retryWrite(for: owner)
+        #expect(written == [[rows[0].id], [rows[0].id]])
+        #expect(!inbox.writeFailed && inbox.unread == 1)
+        offline = true
+        arrives = true
+        await inbox.markRead(for: owner)
+        #expect(!inbox.writeFailed && inbox.unread == 0)
     }
 }

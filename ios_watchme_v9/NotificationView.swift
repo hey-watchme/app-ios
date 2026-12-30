@@ -44,8 +44,13 @@ struct NotificationView: View {
 
                     if tab == .announcements {
                         if inbox.writeFailed {
-                            Text("既読にできなかったお知らせがあります。もう一度操作してください。")
-                                .font(.footnote).foregroundStyle(.white).padding()
+                            VStack {
+                                Text("既読にできなかったお知らせがあります。")
+                                    .font(.footnote).foregroundStyle(.white)
+                                Button("もう一度試す") { Task { await inbox.retryWrite(for: member) } }
+                                    .disabled(inbox.saving)
+                            }
+                            .padding()
                         }
                         if inbox.loadFailed {
                             VStack {

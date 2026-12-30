@@ -38,46 +38,74 @@ struct AudioKeepState: Decodable, Equatable {
 final class AudioKeepStore: ObservableObject {
     static let shared = AudioKeepStore()
 
-    @Published private(set) var state: AudioKeepState?
-    @Published var showPrompt = false
+    /// Where the question after sign-in stands.
+    enum Question { case loading, failed, open, settled }
 
-    private let network = NetworkManager()
+    @Published private(set) var member: String?
+    @Published private(set) var state: AudioKeepState?
+    @Published private(set) var question = Question.loading
+
+    typealias Fetch = () async throws -> AudioKeepState
+    typealias Save = (_ keep: Bool) async throws -> AudioKeepState
+    private let fetch: Fetch
+    private let save: Save
+    private var request = UUID()
+
+    init(fetch: @escaping Fetch = { try await NetworkManager().fetchAudioKeep() },
+         save: @escaping Save = { try await NetworkManager().setAudioKeep($0) }) {
+        self.fetch = fetch
+        self.save = save
+    }
 
     /// Moves on when the account or the setting changes; an answer asked for before that is dropped.
     private var generation: Int { RecordingAudioAvailability.shared.generation }
 
     /// After sign-in: ask when the user has never decided. Called once the member's profile is there, and
-    /// cancelled when the account changes, so an answer about one account never shows for another.
-    func syncAfterSignIn(isAnonymous: Bool) async {
+    /// again to retry; an answer about one account never shows for another.
+    func syncAfterSignIn(member: String?, isAnonymous: Bool) async {
+        let token = UUID()
+        request = token
+        self.member = member
         state = nil
-        showPrompt = false
+        question = .loading
+        guard member != nil else { return }
+        guard !isAnonymous else {
+            question = .settled
+            return
+        }
         let asked = generation
-        guard !isAnonymous, let current = try? await network.fetchAudioKeep(),
-              !Task.isCancelled, asked == generation else { return }
+        let current = try? await fetch()
+        guard token == request, !Task.isCancelled else { return }
+        guard let current, asked == generation else {
+            question = .failed
+            return
+        }
         state = current
-        showPrompt = !current.decided
+        question = current.decided ? .settled : .open
     }
 
     func refresh() async {
         let asked = generation
-        if let current = try? await network.fetchAudioKeep(), asked == generation {
+        if let current = try? await fetch(), asked == generation {
             state = current
+            if question == .failed && current.decided { question = .settled }
         }
     }
 
     /// Close the question without an answer; nothing is recorded and it is asked again at the next start.
     func postpone() {
-        showPrompt = false
+        if question == .open { question = .settled }
     }
 
     func set(_ keep: Bool) async throws {
         let asked = generation
         // Also when it fails: the server may have changed it before the answer was lost
         defer { if asked == generation { RecordingAudio.reset() } }
-        let saved = try await network.setAudioKeep(keep)
+        let saved = try await save(keep)
         guard asked == generation else { return }
         state = saved
-        showPrompt = false
+        request = UUID()
+        question = .settled
     }
 }
 

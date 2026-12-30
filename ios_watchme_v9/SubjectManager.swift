@@ -210,24 +210,32 @@ final class SubjectManager: ObservableObject {
         return invite
     }
 
-    /// Join the subject an invite is for. Returns its id.
-    func acceptInvite(code: String) async throws -> String {
+    /// Join the subject an invite is for, as `userId` and nobody else. Returns its id.
+    private func acceptInvite(code: String, userId: String) async throws -> String {
         do {
-            let id: String = try await supabase
+            guard let database = try await SupabaseClientManager.shared.database(as: userId) else {
+                throw SubjectManagerError.accountChanged
+            }
+            let id: String = try await database
                 .rpc("accept_subject_invite", params: AcceptParams(p_code: code))
                 .execute()
                 .value
             return id
+        } catch let error as SubjectManagerError {
+            throw error
         } catch {
-            throw SubjectManagerError.inviteRejected(Self.inviteMessage(for: error))
+            throw Self.inviteError(for: error)
         }
     }
 
     /// Accept an invite, reload the list and show the joined subject. Returns its name.
-    @discardableResult
-    func join(code: String, userId: String) async throws -> String {
-        let id = try await acceptInvite(code: code)
+    /// Only after the person agreed (Services/InviteConfirmation.swift).
+    /// `isCurrent`: whether `userId` is still signed in; another account's screen is left alone.
+    func join(code: String, userId: String, isCurrent: @MainActor () -> Bool) async throws -> String {
+        let id = try await acceptInvite(code: code, userId: userId)
+        guard await isCurrent() else { throw SubjectManagerError.accountChanged }
         await loadSubjects(for: userId)
+        guard await isCurrent() else { throw SubjectManagerError.accountChanged }
         return await MainActor.run {
             selectSubject(id)
             return subjects.first(where: { $0.subjectId.lowercased() == id.lowercased() })?.displayName ?? "分析対象"
@@ -242,12 +250,17 @@ final class SubjectManager: ObservableObject {
             .value
     }
 
-    private static func inviteMessage(for error: Error) -> String {
+    static func inviteError(for error: Error) -> SubjectManagerError {
         let text = String(describing: error)
-        if text.contains("expired") { return "この招待は期限が切れています。招待した人に新しい QR を出してもらってください。" }
-        if text.contains("already used") { return "この招待は使用済みです。招待した人に新しい QR を出してもらってください。" }
-        if text.contains("not found") { return "この QR の招待が見つかりませんでした。" }
-        return "招待を受けられませんでした。時間をおいてもう一度お試しください。"
+        if text.contains("invite expired") {
+            return .inviteRejected("この招待は期限が切れています。招待した人に新しい QR を出してもらってください。")
+        }
+        // Also when the first try got through and only its answer was lost
+        if text.contains("invite already used") {
+            return .inviteRejected("この招待は使用済みです。「分析対象」の一覧に追加されていなければ、招待した人に新しい QR を出してもらってください。")
+        }
+        if text.contains("invite not found") { return .inviteRejected("この QR の招待が見つかりませんでした。") }
+        return .inviteFailed
     }
 
     func selectSubject(_ subjectId: String?) {
@@ -462,13 +475,21 @@ private struct MembersParams: Encodable {
 enum SubjectManagerError: Error, LocalizedError {
     case noSubjectReturned
     case noInviteReturned
+    /// The invite can never be used (any more)
     case inviteRejected(String)
+    /// It could not be sent or answered; trying again may help
+    case inviteFailed
+    case accountChanged
+
+    var canRetry: Bool { if case .inviteFailed = self { return true } else { return false } }
 
     var errorDescription: String? {
         switch self {
         case .noSubjectReturned: return "分析対象の登録に失敗しました"
         case .noInviteReturned: return "招待を作れませんでした"
         case .inviteRejected(let message): return message
+        case .inviteFailed: return "招待を受けられませんでした。通信状況を確かめて、もう一度お試しください。"
+        case .accountChanged: return "ログイン中のアカウントが変わりました。もう一度 QR を読んでください。"
         }
     }
 }

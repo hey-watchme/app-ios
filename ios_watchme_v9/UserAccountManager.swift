@@ -19,6 +19,18 @@ import UIKit
 // Supabaseクライアントをシングルトンとして遅延初期化
 class SupabaseClientManager {
     static let shared = SupabaseClientManager()
+    private static let url = URL(string: "https://qvtlwotzuzbavrzqhyvt.supabase.co")!
+    private static let key = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InF2dGx3b3R6dXpiYXZyenFoeXZ0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTEzODAzMzAsImV4cCI6MjA2Njk1NjMzMH0.g5rqrbxHPw1dKlaGqJ8miIl9gCXyamPajinGCauEI3k"
+
+    /// The database as one given member, or nil when someone else (or nobody) is signed in. Every request
+    /// carries that member's own token, so a change of account meanwhile cannot redirect it.
+    func database(as userId: String) async throws -> PostgrestClient? {
+        let session = try await client.auth.session
+        guard session.user.id == UUID(uuidString: userId) else { return nil }
+        return PostgrestClient(url: Self.url.appendingPathComponent("rest/v1"),
+                               headers: ["apikey": Self.key, "Authorization": "Bearer \(session.accessToken)"],
+                               logger: nil)
+    }
 
     /// "Bearer <the signed-in user's access token>" (refreshed when expired), or nil when
     /// nobody is signed in. Tables are protected by RLS and the API checks this token,
@@ -33,8 +45,8 @@ class SupabaseClientManager {
         print("⏱️ [SUPABASE-LAZY] Supabaseクライアント遅延初期化開始（事前初期化されていない場合）: \(startTime)")
 
         let client = SupabaseClient(
-            supabaseURL: URL(string: "https://qvtlwotzuzbavrzqhyvt.supabase.co")!,
-            supabaseKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InF2dGx3b3R6dXpiYXZyenFoeXZ0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTEzODAzMzAsImV4cCI6MjA2Njk1NjMzMH0.g5rqrbxHPw1dKlaGqJ8miIl9gCXyamPajinGCauEI3k",
+            supabaseURL: Self.url,
+            supabaseKey: Self.key,
             options: SupabaseClientOptions(
                 auth: .init(
                     redirectToURL: URL(string: "watchme://auth/callback")
@@ -1325,7 +1337,7 @@ extension UserAccountManager {
                     }
 
                     if let callbackURL = callbackURL {
-                        print("✅ OAuth callback received: \(callbackURL)")
+                        print("✅ OAuth callback received")
                         await self.handleOAuthCallback(url: callbackURL)
                     }
                 }

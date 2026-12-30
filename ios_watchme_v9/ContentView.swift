@@ -216,19 +216,14 @@ struct ContentView: View {
                 .environmentObject(recordingStore)
                 .preferredColorScheme(.dark)
         }
-        .task(id: userAccountManager.currentUser?.profile?.userId) {
-            // Never replay an opt-in queued by an older build.
-            UserDefaults.standard.removeObject(forKey: "pendingResearchConsent")
-            // Settings can be saved only for a member, so they are asked about only once the profile is there
-            guard userAccountManager.authState.isAuthenticated,
-                  userAccountManager.currentUser?.profile != nil else { return }
-            await audioKeep.syncAfterSignIn(isAnonymous: userAccountManager.isAnonymousUser)
-        }
         .background(
             Color.clear.sheet(isPresented: Binding(
                 // After the welcome cards, never on top of them
-                get: { audioKeep.showPrompt && noticeCards.isSettled },
-                set: { if !$0 { audioKeep.showPrompt = false } }
+                get: {
+                    FirstRunStep(member: userAccountManager.currentUser?.profile?.userId,
+                                 cards: noticeCards, audioKeep: audioKeep) == .audioKeep
+                },
+                set: { _ in }
             )) {
                 AudioKeepPromptView(store: audioKeep)
             }

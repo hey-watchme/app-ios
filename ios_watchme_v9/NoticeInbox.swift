@@ -29,7 +29,9 @@ final class NoticeInbox: ObservableObject {
     @Published private(set) var loading = false
     @Published private(set) var saving = false
     @Published private(set) var loadFailed = false
-    @Published private(set) var writeFailed = false
+    /// What the last write was about, when it failed; empty once it is known to be read.
+    @Published private var failed: Set<UUID> = []
+    var writeFailed: Bool { !failed.isEmpty }
 
     init(fetch: @escaping Fetch, write: @escaping Write) {
         self.fetch = fetch
@@ -48,7 +50,7 @@ final class NoticeInbox: ObservableObject {
             loading = false
             saving = false
             loadFailed = false
-            writeFailed = false
+            failed = []
         }
         await refresh()
     }
@@ -64,30 +66,51 @@ final class NoticeInbox: ObservableObject {
             guard request == token, !Task.isCancelled else { return }
             rows = result
             loadFailed = false
+            // The write may have arrived although its answer was lost
+            failed.formIntersection(rows.filter { !$0.isRead }.map(\.id))
         } catch {
             if request == token && !Task.isCancelled { loadFailed = true }
         }
     }
 
     func markRead(_ id: UUID? = nil, for owner: String) async {
+        await write(rows.filter { !$0.isRead && (id == nil || id == $0.id) }, for: owner)
+    }
+
+    /// Try again what could not be saved.
+    func retryWrite(for owner: String) async {
+        await write(rows.filter { !$0.isRead && failed.contains($0.id) }, for: owner)
+    }
+
+    /// Saved as read elsewhere (a card): show it at once, also when the list cannot be read again now.
+    func confirmRead(_ id: UUID, for owner: String) async {
+        guard member == owner else { return }
+        setRead([id])
+        await refresh()
+    }
+
+    private func setRead(_ ids: Set<UUID>) {
+        failed.subtract(ids)
+        rows = rows.map { row in
+            var updated = row
+            if ids.contains(row.id) { updated.isRead = true }
+            return updated
+        }
+    }
+
+    private func write(_ targets: [Notification], for owner: String) async {
         guard member == owner, !saving else { return }
-        let targets = rows.filter { !$0.isRead && (id == nil || id == $0.id) }
         guard !targets.isEmpty else { return }
         let token = session
         saving = true
-        writeFailed = false
+        failed = []
         do {
             try await write(owner, targets)
             guard token == session else { return }
-            let ids = Set(targets.map(\.id))
-            rows = rows.map { row in
-                var updated = row
-                if ids.contains(row.id) { updated.isRead = true }
-                return updated
-            }
+            setRead(Set(targets.map(\.id)))
         } catch {
             guard token == session else { return }
-            writeFailed = true
+            failed = Set(targets.map(\.id))
         }
         saving = false
         // Supersede any pre-write fetch and reconcile partial batch failures.

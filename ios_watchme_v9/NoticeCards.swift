@@ -4,8 +4,8 @@
 //
 //  Notices shown as a full page: the welcome (what the app is for, how to use it) and the recording time given
 //  (a voucher). The server writes them as rows of the notification screen (platform backend/common/notices.py,
-//  metadata "card"); the unread ones open by themselves, oldest first, and are read when closed, so each is
-//  shown once per account. They can be opened again from the notification screen.
+//  metadata "card"); the unread ones open by themselves, oldest first. A card is over only once it is saved as
+//  read, so each is shown once per account. They can be opened again from the notification screen.
 //
 
 import SwiftUI
@@ -35,50 +35,89 @@ enum FullPageNotice: Equatable {
 final class NoticeCardQueue: ObservableObject {
     static let shared = NoticeCardQueue()
 
-    struct Item: Identifiable, Equatable {
-        let id: UUID
+    struct Item: Identifiable {
+        let notice: Notification
         let card: FullPageNotice
+        var id: UUID { notice.id }
     }
 
+    enum Phase { case loading, failed, loaded }
+
+    @Published private(set) var member: String?
     @Published private(set) var items: [Item] = []
-    /// Read, and nothing left to show: other questions may come up now.
-    @Published private(set) var isSettled = false
+    @Published private(set) var phase = Phase.loading
+    @Published private(set) var saving = false
+    /// The card on screen could not be saved as read. It stays until it is, or until it is put off.
+    @Published private(set) var saveFailed = false
+    /// Read from the server, and nothing left to show: other questions may come up now.
+    var isSettled: Bool { phase == .loaded && items.isEmpty }
 
     typealias Fetch = (_ userId: String) async throws -> [Notification]
-    typealias MarkRead = (_ id: UUID, _ userId: String) async -> Void
+    typealias MarkRead = (_ notice: Notification, _ userId: String) async throws -> Void
     private let fetch: Fetch
     private let markRead: MarkRead
-    private var userId: String?
+    /// Moves on with every load, so an answer to an earlier one changes nothing.
+    private var session = UUID()
 
-    init(fetch: @escaping Fetch = NoticeCardQueue.unread, markRead: @escaping MarkRead = NoticeCardQueue.read) {
+    init(fetch: @escaping Fetch = NoticeCardQueue.unread,
+         markRead: @escaping MarkRead = { try await SupabaseDataManager.markNotificationsAsRead(userId: $1, targets: [$0]) }) {
         self.fetch = fetch
         self.markRead = markRead
     }
 
-    /// Cards that cannot be read are left for the next start; the app goes on without them.
     func load(userId: String?) async {
-        self.userId = userId
+        let token = UUID()
+        session = token
+        member = userId
         items = []
-        isSettled = false
+        phase = .loading
+        saving = false
+        saveFailed = false
         guard let userId else { return }
-        let notices = (try? await fetch(userId)) ?? []
-        guard !Task.isCancelled, self.userId == userId else { return }
-        items = notices.filter { !$0.isRead }
-            .sorted { $0.createdAt < $1.createdAt }
-            .compactMap { notice in notice.card.map { Item(id: notice.id, card: $0) } }
-        isSettled = items.isEmpty
+        do {
+            let notices = try await fetch(userId)
+            guard token == session, !Task.isCancelled else { return }
+            items = notices.filter { !$0.isRead }
+                .sorted { $0.createdAt < $1.createdAt }
+                .compactMap { notice in notice.card.map { Item(notice: notice, card: $0) } }
+            phase = .loaded
+        } catch {
+            guard token == session, !Task.isCancelled else { return }
+            phase = .failed
+        }
     }
 
-    func closeFirst() {
-        guard let userId, !items.isEmpty else { return }
-        let item = items.removeFirst()
-        isSettled = items.isEmpty
-        Task {
-            await markRead(item.id, userId)
-            if self.userId == userId {
-                NotificationCenter.default.post(name: .noticeArrived, object: nil)
-            }
+    /// Save the first card as read, then go on to the next.
+    func closeFirst() async {
+        guard let member, let item = items.first, !saving else { return }
+        let token = session
+        saving = true
+        saveFailed = false
+        do {
+            try await markRead(item.notice, member)
+            guard token == session else { return }
+            saving = false
+            items.removeAll { $0.id == item.id }
+            NotificationCenter.default.post(name: .noticeArrived, object: NoticeRead(id: item.id, member: member))
+        } catch {
+            guard token == session else { return }
+            saving = false
+            saveFailed = items.first?.id == item.id
         }
+    }
+
+    /// Go on without saving. The card stays unread in the list, and opens again at the next start.
+    func postponeFirst() {
+        guard !saving, !items.isEmpty else { return }
+        items.removeFirst()
+        saveFailed = false
+    }
+
+    /// Read from the notification screen meanwhile.
+    func forget(_ read: Set<UUID>, for owner: String) {
+        guard member == owner, !saving, items.contains(where: { read.contains($0.id) }) else { return }
+        items.removeAll { read.contains($0.id) }
+        saveFailed = false
     }
 
     private static func unread(userId: String) async throws -> [Notification] {
@@ -87,15 +126,12 @@ final class NoticeCardQueue: ObservableObject {
             .in("metadata->>card", values: ["welcome", "grant"])
             .execute().value
     }
+}
 
-    private static func read(id: UUID, userId: String) async {
-        do {
-            try await supabase.from("notifications").update(["is_read": true])
-                .eq("id", value: id).eq("user_id", value: userId).execute()
-        } catch {
-            print("⚠️ NoticeCards: could not mark as read: \(error)")
-        }
-    }
+/// Sent with .noticeArrived when a card was saved as read, so that the list and the bell follow at once.
+struct NoticeRead {
+    let id: UUID
+    let member: String
 }
 
 // MARK: - Pages
@@ -104,6 +140,10 @@ final class NoticeCardQueue: ObservableObject {
 struct NoticeCardPage: View {
     let card: FullPageNotice
     var next = "はじめる"
+    var saving = false
+    var saveFailed = false
+    /// Offered only when saving fails, so that a card is never a dead end.
+    var onLater: () -> Void = {}
     let onClose: () -> Void
 
     var body: some View {
@@ -115,17 +155,38 @@ struct NoticeCardPage: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
+            if saveFailed {
+                Text("既読を保存できませんでした。通信状況を確かめて、もう一度お試しください。「あとで」を選ぶと未読のまま残り、次にアプリを開いたときにもう一度表示します。")
+                    .font(.footnote)
+                    .foregroundColor(Look.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 12)
+            }
             Button(action: onClose) {
-                Text(next)
+                Group {
+                    if saving {
+                        ProgressView().tint(.white).accessibilityLabel("保存しています")
+                    } else {
+                        Text(saveFailed ? "もう一度試す" : next)
+                    }
+                }
                     .font(.system(size: 17, weight: .bold))
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
                     .frame(height: 52)
                     .background(Capsule().fill(Look.greenDark))
             }
+            .disabled(saving)
             .padding(.horizontal, 24)
             .padding(.top, 12)
-            .padding(.bottom, 16)
+            .padding(.bottom, saveFailed ? 4 : 16)
+            if saveFailed {
+                Button("あとで", action: onLater)
+                    .foregroundColor(Look.greenDark)
+                    .frame(minHeight: 44)
+                    .padding(.bottom, 8)
+            }
         }
         .background(Color.white.ignoresSafeArea())
         .environment(\.colorScheme, .light)
