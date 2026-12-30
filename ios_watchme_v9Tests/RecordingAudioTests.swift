@@ -49,7 +49,7 @@ struct RecordingAudioTests {
         #expect(items.map(\.value) == ["subject", date, "15.5"])
         let ahead = try #require(RecordingAudio.request(subject: "s", recordedAt: date, at: 1, statusOnly: true).url)
         #expect(ahead.query?.hasSuffix("status_only=1") == true)
-        #expect(!RecordingAudioAvailability.checksAhead)
+        #expect(RecordingAudioAvailability.checksAhead)
     }
 
     @Test func leadInStaysInThePart() throws {
@@ -203,6 +203,23 @@ struct RecordingAudioTests {
         await settle { player.state == .playing }
         #expect(asked == 2)
         player.stop()
+    }
+
+    @Test func openingAgainRechecksExpiredStatus() async {
+        var clock = Date()
+        var calls = 0
+        let known = RecordingAudioAvailability(now: { clock }) { _, _, _ in
+            calls += 1
+            return calls == 1 ? 410 : 200
+        }
+        known.check(subject: "S", recordedAt: "t", at: 2)
+        await settle { !known.gone.isEmpty }
+        known.check(subject: "s", recordedAt: "t", at: 3)
+        #expect(calls == 1 && !known.gone.isEmpty)
+        clock = clock.addingTimeInterval(301)
+        known.check(subject: "s", recordedAt: "t", at: 3)
+        await settle { calls == 2 }
+        #expect(known.gone.isEmpty)
     }
 
     @Test func checkingAheadAsksOncePerPart() async {

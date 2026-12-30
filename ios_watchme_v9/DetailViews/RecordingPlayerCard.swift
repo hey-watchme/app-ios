@@ -390,7 +390,8 @@ struct RecordingPlayerCard: View {
     }
 
     private func utteranceRow(_ u: TimedUtterance, isCurrent: Bool) -> some View {
-        Button {
+        let unavailable = availability.isGone(.init(subject: player.subjectId, recordedAt: player.recordedAt, at: u.start))
+        return Button {
             followsPlayback = true
             player.play(from: u.start)
         } label: {
@@ -410,7 +411,7 @@ struct RecordingPlayerCard: View {
                     .foregroundColor(isCurrent ? .white : Color(white: 0.7))
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
+                Spacer(minLength: unavailable ? 16 : 0)
             }
             .padding(.vertical, 4)
             .padding(.horizontal, 6)
@@ -418,6 +419,14 @@ struct RecordingPlayerCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityValue(unavailable ? "現在再生できません" : "")
+        .overlay(alignment: .trailing) {
+            if unavailable {
+                Image(systemName: "speaker.slash.fill").font(.caption2).foregroundStyle(.secondary)
+                    .accessibilityHidden(true).allowsHitTesting(false)
+            }
+        }
+        .checksAudio(subject: player.subjectId, recordedAt: player.recordedAt, at: u.start)
     }
 
     private func speakerName(_ speaker: String?) -> String {

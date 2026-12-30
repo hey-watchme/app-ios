@@ -127,10 +127,8 @@ enum RecordingAudio {
 /// all the buttons of the same part of the same recording.
 @MainActor
 final class RecordingAudioAvailability: ObservableObject {
-    /// Whether an open recording asks for the status of its audio before anything is pressed.
-    /// Turn on only once the server answers `status_only=1`: before that, every question would
-    /// issue a playable URL.
-    nonisolated static let checksAhead = false
+    /// Requires the URL-free status_only endpoint (platform c144d38).
+    nonisolated static let checksAhead = true
 
     static let shared = RecordingAudioAvailability()
 
@@ -148,11 +146,15 @@ final class RecordingAudioAvailability: ObservableObject {
 
     typealias Probe = (String, String, Double) async throws -> Int
     @Published private(set) var gone: Set<Key> = []
-    private var askedAt: [Key: Date] = [:]
+    private var expires: [Key: Date] = [:]
+    private var pending: [(Key, Double)] = []
+    private var active: [Key: Task<Void, Never>] = [:]
+    private let now: () -> Date
     private let enabled: Bool
     private let probe: Probe
 
-    init(enabled: Bool = RecordingAudioAvailability.checksAhead, probe: @escaping Probe = RecordingAudio.status) {
+    init(enabled: Bool = RecordingAudioAvailability.checksAhead, now: @escaping () -> Date = Date.init, probe: @escaping Probe = RecordingAudio.status) {
+        self.now = now
         self.enabled = enabled
         self.probe = probe
     }
@@ -163,36 +165,56 @@ final class RecordingAudioAvailability: ObservableObject {
     private(set) var generation = 0
 
     func markGone(_ key: Key, askedIn generation: Int) {
-        if generation == self.generation { gone.insert(key) }
+        guard generation == self.generation else { return }
+        expires[key] = now().addingTimeInterval(300)
+        gone.insert(key)
     }
 
-    /// Ask once per part, however many buttons show it. Anything but a 410 leaves the button as it is;
-    /// pressing it asks again and explains.
+    /// Share one request per hour of a recording, including across visible list rows.
     func check(subject: String, recordedAt: String, at seconds: Double) {
+        guard enabled, !subject.isEmpty, !recordedAt.isEmpty, seconds.isFinite, seconds >= 0 else { return }
         let key = Key(subject: subject, recordedAt: recordedAt, at: seconds)
-        guard enabled, !isGone(key), askedAt[key].map({ Date().timeIntervalSince($0) > 300 }) ?? true else { return }
-        askedAt[key] = Date()
-        // Not tied to the row that asked: scrolling it away must not lose the answer for the others
+        guard active[key] == nil, !pending.contains(where: { $0.0 == key }),
+              expires[key].map({ $0 <= now() }) ?? true else { return }
+        expires[key] = nil
+        if gone.contains(key) { gone.remove(key) }
+        pending.append((key, seconds))
+        drain()
+    }
+
+    private func drain() {
         let generation = generation
-        Task {
-            if let status = try? await probe(subject, recordedAt, seconds), status == 410 { markGone(key, askedIn: generation) }
+        while active.count < 3 && !pending.isEmpty {
+            let (key, seconds) = pending.removeFirst()
+            if gone.contains(key) { continue }
+            active[key] = Task { [weak self, probe] in
+                guard !Task.isCancelled else { return }
+                let status = try? await probe(key.subject, key.recordedAt, seconds)
+                guard let self, self.generation == generation else { return }
+                self.active[key] = nil
+                if status == 410 {
+                    self.markGone(key, askedIn: generation)
+                } else if !self.gone.contains(key) {
+                    // Unknown or transient failures never disable manual playback.
+                    self.expires[key] = self.now().addingTimeInterval(status == 200 ? 300 : 5)
+                }
+                self.drain()
+            }
         }
     }
 
     func reset() {
         generation += 1
+        for task in active.values { task.cancel() }
+        active.removeAll()
+        pending.removeAll()
         gone.removeAll()
-        askedAt.removeAll()
+        expires.removeAll()
     }
 }
 
-extension EnvironmentValues {
-    /// Set by the detail screen of a recording. Lists and the home never ask ahead.
-    @Entry var checksRecordingAudio = false
-}
-
 extension View {
-    /// Ask ahead whether the audio of this moment is still there (only inside a recording's detail screen).
+    /// Ask ahead whether the audio of this moment is still there.
     func checksAudio(subject: String, recordedAt: String?, at seconds: Double) -> some View {
         modifier(RecordingAudioCheck(subject: subject, recordedAt: recordedAt, seconds: seconds))
     }
@@ -202,11 +224,10 @@ private struct RecordingAudioCheck: ViewModifier {
     let subject: String
     let recordedAt: String?
     let seconds: Double
-    @Environment(\.checksRecordingAudio) private var checks
 
     func body(content: Content) -> some View {
         content.task(id: RecordingAudioAvailability.Key(subject: subject, recordedAt: recordedAt ?? "", at: seconds)) {
-            guard checks, let recordedAt else { return }
+            guard !Task.isCancelled, let recordedAt else { return }
             RecordingAudioAvailability.shared.check(subject: subject, recordedAt: recordedAt, at: seconds)
         }
     }
