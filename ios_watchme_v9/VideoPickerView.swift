@@ -81,7 +81,9 @@ struct VideoPickerView: View {
             try await recordingStore.importFile(for: target, at: videoURL, originalDates: nil)
         } catch {
             await MainActor.run {
-                ToastManager.shared.showError(title: "取り込めませんでした", subtitle: error.localizedDescription)
+                // Details only to who chose the video
+                ToastManager.shared.showError(title: "取り込めませんでした", subtitle: recordingStore.isShown(target.account)
+                    ? error.localizedDescription : RecordingAccess.changed)
                 print("❌ Video import error: \(error)")
             }
         }

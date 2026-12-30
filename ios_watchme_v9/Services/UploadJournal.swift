@@ -43,7 +43,9 @@ struct ChunkRecord: Codable, Identifiable, Equatable {
     /// Where `recordedAt` is from. The server tells the day of a recording in words only when it is the
     /// recording's own (platform docs/product/short-recordings.md). Nil for chunks journaled before 1.1.
     var timeSource: TimeSource?
-    /// Who recorded it: it is sent as them and nobody else. Nil for chunks journaled before 1.1 (19).
+    /// Who started the recording or import, fixed at that moment for all of its chunks: it is sent as them and
+    /// nobody else. Nil for chunks journaled before 1.1 (19): those are kept, and sent only once someone has
+    /// said that the recording is theirs (ChunkUploader.claim).
     var member: String?
 
     enum TimeSource: String, Codable {
@@ -84,9 +86,13 @@ actor UploadJournal {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }()
 
-    private let fileURL = UploadJournal.documentsDirectory.appendingPathComponent("upload-journal.json")
+    private let fileURL: URL
     private var records: [ChunkRecord] = []
     private var loaded = false
+
+    init(fileURL: URL = UploadJournal.documentsDirectory.appendingPathComponent("upload-journal.json")) {
+        self.fileURL = fileURL
+    }
 
     private struct Snapshot: Codable {
         var version = 1

@@ -76,6 +76,8 @@ struct AccountSwitchTests {
                 case "/rest/v1/rpc/create_subject": json = "new"
                 case "/account/register": json = ["registered": true]
                 case "/account/audio-keep": json = ["decided": true, "keep": who == .a]
+                case "/upload/presign":
+                    json = ["url": "https://s3.example.invalid/put", "key": "k", "headers": ["x-test": "1"]]
                 default: json = [Any]()
                 }
                 answer(200, try! JSONSerialization.data(withJSONObject: json, options: .fragmentsAllowed))
@@ -184,7 +186,7 @@ struct AccountSwitchTests {
     }
 
     /// A phone on which `who` was signed in, as every version since 1.0 (17) leaves it.
-    private func used(by who: Who, session: Who? = nil, profile: Bool = true) -> Phone {
+    func used(by who: Who, session: Who? = nil, profile: Bool = true) -> Phone {
         clean()
         let phone = Phone()
         let login = try! AuthClient.Configuration.jsonDecoder.decode(
@@ -197,7 +199,7 @@ struct AccountSwitchTests {
         return phone
     }
 
-    private func clean() {
+    func clean() {
         for key in ["supabase_user", "current_user_id", "guest_id", "pending_apns_token", "watchme_selected_device_id"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
@@ -440,10 +442,10 @@ struct AccountSwitchTests {
     @Test func recordingsAreSentOnlyAsWhoMadeThem() throws {
         var chunk = ChunkRecord(id: "1", fileName: "a.wav", subjectId: "s", recordedAt: Date(), sessionId: nil,
                                 sequence: nil, state: .recorded)
-        #expect(ChunkUploader.maySend(chunk, shown: Who.b.rawValue))   // journaled before this version
+        #expect(!ChunkUploader.maySend(chunk, shown: Who.b.rawValue))   // journaled before this version
         chunk.member = Who.a.rawValue
         #expect(ChunkUploader.maySend(chunk, shown: Who.a.rawValue.lowercased()))
-        #expect(ChunkUploader.maySend(chunk, shown: nil))              // before the restore is done, as A
+        #expect(!ChunkUploader.maySend(chunk, shown: nil))              // not known yet who is there
         #expect(!ChunkUploader.maySend(chunk, shown: Who.b.rawValue))
         #expect(try JSONDecoder().decode(ChunkRecord.self, from: JSONEncoder().encode(chunk)).member == chunk.member)
     }

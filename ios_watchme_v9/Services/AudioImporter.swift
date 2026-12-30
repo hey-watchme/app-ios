@@ -91,13 +91,15 @@ enum AudioImporter {
         AVLinearPCMIsNonInterleaved: false,
     ]
 
-    /// Convert `url` into journaled chunks for `subjectId`. `progress` gets 0...1 on the main actor.
+    /// Convert `url` into journaled chunks for `subjectId`, all of them `member`'s. `progress` gets 0...1 on the main actor.
     @MainActor
     static func importFile(
         at url: URL,
         originalDates: FileDates?,
         subjectId: String,
+        member: String,
         timezone: TimeZone,
+        uploader: ChunkUploader,
         shouldSend: @MainActor (Date, Double) async throws -> Bool,
         progress: @escaping @MainActor (Double) -> Void
     ) async throws -> ImportResult? {
@@ -124,8 +126,8 @@ enum AudioImporter {
         }
 
         let sessionId = UUID().uuidString
-        let writer = ChunkWriter(sessionId: sessionId, subjectId: subjectId, timezone: timezone, startedAt: startedAt,
-                                 timeSource: source.timeSource)
+        let writer = ChunkWriter(sessionId: sessionId, subjectId: subjectId, member: member, timezone: timezone,
+                                 startedAt: startedAt, timeSource: source.timeSource, uploader: uploader)
         let totalBytes = max(duration * WAVFile.bytesPerSecond, 1)
 
         let reader = try AVAssetReader(asset: asset)
@@ -213,9 +215,11 @@ enum AudioImporter {
     private final class ChunkWriter {
         let sessionId: String
         let subjectId: String
+        let member: String
         let timezone: TimeZone
         let startedAt: Date
         let timeSource: ChunkRecord.TimeSource
+        let uploader: ChunkUploader
 
         private(set) var chunkCount = 0
         private(set) var totalBytes = 0
@@ -223,13 +227,15 @@ enum AudioImporter {
         private var currentId: String?
         private var currentBytes = 0
 
-        init(sessionId: String, subjectId: String, timezone: TimeZone, startedAt: Date,
-             timeSource: ChunkRecord.TimeSource) {
+        init(sessionId: String, subjectId: String, member: String, timezone: TimeZone, startedAt: Date,
+             timeSource: ChunkRecord.TimeSource, uploader: ChunkUploader) {
             self.sessionId = sessionId
             self.subjectId = subjectId
+            self.member = member
             self.timezone = timezone
             self.startedAt = startedAt
             self.timeSource = timeSource
+            self.uploader = uploader
         }
 
         func append(_ data: Data) async throws {
@@ -254,7 +260,11 @@ enum AudioImporter {
 
         private func openChunk() async throws {
             let recordedAt = startedAt.addingTimeInterval(Double(chunkCount) * AudioRecorderService.chunkSeconds)
-            let fileName = ChunkUploader.fileName(for: recordedAt, timezone: timezone)
+            var fileName = ChunkUploader.fileName(for: recordedAt, timezone: timezone)
+            if await uploader.keepsForOthers(fileName: fileName, than: member) {
+                // Someone else's recording of that second stays as it is, and is not spoken of
+                fileName = "\(fileName.dropLast(4))-\(UUID().uuidString.prefix(8)).wav"
+            }
             let url = UploadJournal.documentsDirectory.appendingPathComponent(fileName)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             do {
@@ -268,11 +278,11 @@ enum AudioImporter {
             let id = UUID().uuidString
             currentId = id
             currentBytes = 0
-            ChunkUploader.shared.activeRecordingIds.insert(id)
-            await ChunkUploader.shared.chunkStarted(ChunkRecord(
+            uploader.activeRecordingIds.insert(id)
+            await uploader.chunkStarted(ChunkRecord(
                 id: id, fileName: fileName, subjectId: subjectId, recordedAt: recordedAt,
                 sessionId: sessionId, sequence: chunkCount, durationSeconds: nil, state: .recording,
-                sessionStartedAt: startedAt, timeSource: timeSource
+                sessionStartedAt: startedAt, timeSource: timeSource, member: member
             ))
             chunkCount += 1
         }
@@ -283,17 +293,17 @@ enum AudioImporter {
             try open.close()
             handle = nil
             currentId = nil
-            ChunkUploader.shared.activeRecordingIds.remove(id)
+            uploader.activeRecordingIds.remove(id)
 
-            if let record = await UploadJournal.shared.record(id: id) {
+            if let record = await uploader.record(id: id) {
                 if currentBytes == 0 || (chunkCount == 1 && currentBytes <= Int(WAVFile.bytesPerSecond * WAVFile.minimumExclusive)) {
-                    await ChunkUploader.shared.delete(id: id)
+                    await uploader.delete(id: id)
                     chunkCount -= 1
                     return
                 }
                 try WAVFile.repairHeader(at: record.fileURL, continuation: chunkCount > 1)
             }
-            await ChunkUploader.shared.chunkFinished(id: id, isFinal: isFinal)
+            await uploader.chunkFinished(id: id, isFinal: isFinal)
         }
     }
 }

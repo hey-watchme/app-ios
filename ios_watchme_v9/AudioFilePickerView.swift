@@ -86,7 +86,9 @@ struct AudioFilePickerView: View {
             try await recordingStore.importFile(for: target, at: copy, originalDates: dates)
         } catch {
             await MainActor.run {
-                ToastManager.shared.showError(title: "取り込めませんでした", subtitle: error.localizedDescription)
+                // Details only to who chose the file
+                ToastManager.shared.showError(title: "取り込めませんでした", subtitle: recordingStore.isShown(target.account)
+                    ? error.localizedDescription : RecordingAccess.changed)
             }
         }
 
