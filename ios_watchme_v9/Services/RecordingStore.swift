@@ -29,9 +29,6 @@ struct RecordingState {
 
     // Sending: everything of the member on screen the server has not confirmed (not the chunk being written)
     var pending: [ChunkRecord] = []
-    /// Subjects with recordings on the device whose member is not known (journaled before 1.1 (19)). Nothing else
-    /// about them is shown.
-    var unclaimedSubjects: Set<String> = []
 
     /// The recording the toast at the top says is being sent
     var announcedSending: String?
@@ -188,7 +185,6 @@ final class RecordingStore: ObservableObject {
     private var sessionQuota: RecordingQuota?
     private var sessionDeadline: Date?
     private var remindOnceKnown = false
-    private var remindedUnclaimed = Set<String>()
 
     func isShown(_ member: String) -> Bool { uploader.isShown(member) }
 
@@ -220,22 +216,6 @@ final class RecordingStore: ObservableObject {
         state.startingQuota = mine ? sessionQuota : nil
         state.sessionDeadline = mine ? sessionDeadline : nil
     }
-
-    /// There are recordings of unknown origin for a subject this member may record: they may be theirs.
-    var hasUnclaimed: Bool { !state.unclaimedSubjects.isDisjoint(with: recordableSubjects) }
-
-    private var recordableSubjects: Set<String> {
-        guard let account = userAccountManager.effectiveUserId, isShown(account),
-              account.lowercased() == subjectManager.loadedForAccount?.lowercased(),
-              case .available(let entries) = subjectManager.state else { return [] }
-        return Set(entries.filter { $0.canRecord && !$0.isDemo }.map(\.subjectId))
-    }
-
-    func unclaimed(near date: Date) async -> UnclaimedRecording? {
-        await uploader.unclaimed(near: date, subjects: recordableSubjects)
-    }
-
-    func claim(_ recording: UnclaimedRecording) async -> Bool { await uploader.claim(recording) }
 
     private let startGate = RecordingStartGate()
     var isStarting: Bool { startGate.isStarting }
@@ -591,7 +571,6 @@ final class RecordingStore: ObservableObject {
     private func handlePendingChanged(_ pending: [ChunkRecord]) {
         let closed = pending.filter { !uploader.activeRecordingIds.contains($0.id) }
         state.pending = closed.filter(uploader.isMine)
-        state.unclaimedSubjects = Set(closed.filter { $0.member == nil && $0.state != .recording }.map(\.subjectId))
         if let sessionId = state.currentSessionId ?? lastSessionId {
             let waiting = pending.filter { $0.sessionId == sessionId && $0.state != .recording }.count
             state.sessionChunksDelivered = max(0, lastSessionChunks - waiting)
@@ -655,15 +634,10 @@ final class RecordingStore: ObservableObject {
     private func remindPendingIfAny() {
         guard !state.isRecording else { return }
         remindOnceKnown = uploader.member == nil
-        guard let member = uploader.member else { return }
+        guard uploader.member != nil else { return }
         if let last = lastPendingReminderAt, Date().timeIntervalSince(last) < 300 { return }
         let waiting = state.pending.filter { $0.state != .uploading }
-        guard !waiting.isEmpty else {
-            if hasUnclaimed, remindedUnclaimed.insert(member).inserted {
-                ToastManager.shared.showInfo(title: "確認が必要な録音があります", subtitle: "録音画面で見られます")
-            }
-            return
-        }
+        guard !waiting.isEmpty else { return }
         lastPendingReminderAt = Date()
         let blocked = waiting.filter { $0.state == .blocked }.count
         ToastManager.shared.showError(

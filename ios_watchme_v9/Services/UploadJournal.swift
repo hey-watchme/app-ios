@@ -44,8 +44,8 @@ struct ChunkRecord: Codable, Identifiable, Equatable {
     /// recording's own (platform docs/product/short-recordings.md). Nil for chunks journaled before 1.1.
     var timeSource: TimeSource?
     /// Who started the recording or import, fixed at that moment for all of its chunks: it is sent as them and
-    /// nobody else. Nil for chunks journaled before 1.1 (19): those are kept, and sent only once someone has
-    /// said that the recording is theirs (ChunkUploader.claim).
+    /// nobody else. Nil for chunks journaled before 1.1 (19): those are kept on the phone, never sent and
+    /// never mentioned, because nothing can prove whose they are.
     var member: String?
 
     enum TimeSource: String, Codable {

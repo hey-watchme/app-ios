@@ -122,6 +122,15 @@ final class SupabaseClientManager: @unchecked Sendable {
 
     func isShown(_ userId: String) -> Bool { member != nil && member == UUID(uuidString: userId)?.uuidString }
 
+    /// Does `work` only while `userId` is on screen and the login is theirs, and lets neither change before it is
+    /// done. Keep it short, and ask nothing of this class in it. False when it was not done.
+    func whileShown(_ userId: String, _ work: () -> Void) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let id = UUID(uuidString: userId), shown == id, current.userId == id else { return false }
+        work()
+        return true
+    }
+
     /// A login to sign in with. Changes nothing of the app until it is adopted.
     func newLogin() -> LoginSession { Self.makeLogin(LoginStore(), urlSession) }
 

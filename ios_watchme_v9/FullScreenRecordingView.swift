@@ -35,7 +35,7 @@ struct FullScreenRecordingView: View {
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.3), value: store.state.isInterrupted)
 
-            RecordingScreenLayout(state: store.state, hasUnclaimed: store.hasUnclaimed, isStarting: store.isStarting, audioLevel: audioMonitor.audioLevel,
+            RecordingScreenLayout(state: store.state, isStarting: store.isStarting, audioLevel: audioMonitor.audioLevel,
                                   onRecord: handleRecordingButtonTapped,
                                   onCameraRoll: { showVideoPicker = true }, onFile: { showAudioFilePicker = true },
                                   onPending: { showPending = true }, onClearError: { store.clearError() },
@@ -92,19 +92,13 @@ struct FullScreenRecordingView: View {
                 .environmentObject(userAccountManager)
         }
         .sheet(isPresented: $showPending) {
-            ScrollView {
-                VStack(spacing: 16) {
-                    if !store.state.pending.isEmpty { PendingRecordingsPanel() }
-                    if store.hasUnclaimed { UnclaimedRecordingsPanel() }
-                }
-                .padding(20)
-            }
+            ScrollView { PendingRecordingsPanel().padding(20) }
                 .background(Color.recordingGreen.ignoresSafeArea())
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .environmentObject(store)
         }
-        .onChange(of: store.state.pending.isEmpty && !store.hasUnclaimed) { _, none in if none { showPending = false } }
+        .onChange(of: store.state.pending.isEmpty) { _, none in if none { showPending = false } }
         .sheet(isPresented: $showVideoPicker) {
             VideoPickerView(target: target, onVideoProcessingStarted: {
                 // ビデオ処理開始フラグを立てる
@@ -163,7 +157,6 @@ struct FullScreenRecordingView: View {
 /// they are; only what is right above the button changes (2026-12-29 owner).
 struct RecordingScreenLayout: View {
     let state: RecordingState
-    var hasUnclaimed = false
     let isStarting: Bool
     let audioLevel: Float
     let onRecord: () -> Void
@@ -236,10 +229,10 @@ struct RecordingScreenLayout: View {
 
     private var sources: some View {
         VStack(spacing: 12) {
-            if !state.pending.isEmpty || hasUnclaimed {
+            if !state.pending.isEmpty {
                 Button(action: onPending) {
                     HStack(spacing: 6) {
-                        Text(state.pending.isEmpty ? "確認が必要な録音があります" : "未送信の録音 \(state.pending.count)件")
+                        Text("未送信の録音 \(state.pending.count)件")
                         Image(systemName: "chevron.right").font(.caption.bold())
                     }
                     .font(.subheadline.weight(.semibold))
@@ -443,79 +436,16 @@ struct PendingRecordingsPanel: View {
         }
     }
 
-    static func dateText(_ date: Date) -> String {
+    private static func dateText(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ja_JP")
         formatter.dateFormat = "M/d HH:mm"
         return formatter.string(from: date)
     }
 
-    static func durationText(_ seconds: Double) -> String {
+    private static func durationText(_ seconds: Double) -> String {
         let total = Int(seconds.rounded())
         return total >= 60 ? "\(total / 60)分\(total % 60)秒" : "\(total)秒"
-    }
-}
-
-/// 録音した会員が分からない録音（1.1 (19) より前に残ったもの）を、本人が確かめて送る。
-/// 録音の日時や長さは、本人が日時を入れて見つけるまで出さない。
-struct UnclaimedRecordingsPanel: View {
-    @EnvironmentObject var store: RecordingStore
-    @State private var date = Date()
-    @State private var found: UnclaimedRecording?
-    @State private var message: String?
-    @State private var working = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("確認が必要な録音があります")
-                .font(.system(size: 15, weight: .semibold))
-            Text("前のバージョンのアプリで残った、誰のものか分からない録音です。送らずに端末に残しています。ご自身の録音なら、録音を始めた日時を入れて探してください（前後1時間まで。取り込んだ音声は、元の録音の日時）。")
-                .font(.footnote)
-                .fixedSize(horizontal: false, vertical: true)
-            DatePicker("録音を始めた日時", selection: $date, in: ...Date())
-                .font(.footnote)
-                .environment(\.locale, Locale(identifier: "ja_JP"))
-                .colorScheme(.dark)
-            Button(action: search) {
-                Text("探す")
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(Capsule().fill(Color.black.opacity(0.28)))
-            }
-            .buttonStyle(.plain)
-            .disabled(working)
-            if let message {
-                Text(message).font(.footnote)
-            }
-        }
-        .foregroundStyle(.white)
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 16).fill(Color.black.opacity(0.12)))
-        .alert("ご自身の録音ですか？", isPresented: Binding(get: { found != nil }, set: { if !$0 { found = nil } }),
-               presenting: found) { recording in
-            Button("自分の録音として送る") { claim(recording) }
-            Button("自分の録音ではない", role: .cancel) {}
-        } message: { recording in
-            Text("\(PendingRecordingsPanel.dateText(recording.startedAt))・\(PendingRecordingsPanel.durationText(recording.seconds))\nご自身が録音または取り込んだものだけを送ってください。録音時間はご自身の残りから使います。")
-        }
-        .onChange(of: date) { message = nil }
-    }
-
-    private func search() {
-        working = true
-        message = nil
-        Task {
-            found = await store.unclaimed(near: date)
-            if found == nil { message = "その日時の録音は見つかりませんでした。" }
-            working = false
-        }
-    }
-
-    private func claim(_ recording: UnclaimedRecording) {
-        Task {
-            message = await store.claim(recording) ? "ご自身の録音として送ります。" : "送れませんでした。もう一度お試しください。"
-        }
     }
 }
 

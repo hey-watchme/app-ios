@@ -37,12 +37,13 @@ extension AccountSwitchTests {
         let store: RecordingStore
 
         init(_ app: App, journal: UploadJournal = UploadJournal(
-            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json"))) {
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")),
+             runs: (() -> Bool)? = nil) {
             ToastManager.shared.dismiss()
             self.app = app
             self.journal = journal
             uploader = ChunkUploader(journal: journal, clients: app.clients, api: app.clients.urlSession,
-                                     transfers: app.clients.urlSession)
+                                     transfers: app.clients.urlSession, runs: runs)
             service = AudioRecorderService(makeRecorder: { try SilentRecorder(url: $0, settings: $1) }, activate: {})
             store = RecordingStore(audioService: service, uploader: uploader, subjectManager: app.subjects,
                                    userAccountManager: app.accounts)
@@ -50,6 +51,7 @@ extension AccountSwitchTests {
 
         /// Who the server was asked to take a recording from, one entry per request.
         var asked: [Who?] { app.server.calls.filter { $0.name == "POST /upload/presign" }.map(\.who) }
+        var puts: Int { app.server.calls.filter { $0.name == "PUT /put" }.count }
         var toast: String? { ToastManager.shared.currentToast?.title }
 
         func empty() async {
@@ -127,7 +129,7 @@ extension AccountSwitchTests {
             #expect(kept.count == 2 && kept.allSatisfy { $0.member == Who.a.rawValue.lowercased() && $0.fileExists })
             #expect(kept.allSatisfy { $0.state == .recorded && $0.attempts == 0 && $0.lastError == nil })
             #expect(phone.asked == [.a])
-            #expect(phone.store.state.pending.isEmpty && !phone.store.hasUnclaimed && phone.store.unsentForCard == 0)
+            #expect(phone.store.state.pending.isEmpty && phone.store.unsentForCard == 0)
 
             await app.accounts.handleOAuthCallback(url: Who.a.link)
             await phone.empty()
@@ -214,7 +216,7 @@ extension AccountSwitchTests {
         await app.settle()
         #expect(theirs.state == .blocked && theirs.fileExists)
         #expect(await phone.journal.record(id: "a") == theirs)
-        #expect(phone.asked == [.a] && phone.toast == nil && !phone.store.hasUnclaimed)
+        #expect(phone.asked == [.a] && phone.toast == nil)
         // B's own go out as ever
         await phone.journal.add(try chunk("b", subject: "s-b", at: Date(), member: .b))
         await phone.provoke()
@@ -240,7 +242,7 @@ extension AccountSwitchTests {
         ToastManager.shared.dismiss()
         app.server.release()
         await app.settle()
-        #expect(await phone.journal.record(id: "a")?.lastError != nil)
+        #expect(await phone.journal.record(id: "a")?.lastError == nil)   // nothing was sent, so nothing failed
         #expect(phone.toast == nil && phone.asked == [.a])
         await phone.finish()
         clean()
@@ -269,48 +271,115 @@ extension AccountSwitchTests {
 
     // MARK: - Recordings from before 1.1 (19)
 
-    @Test func aRecordingOfNobodyKnownWaitsUntilItIsClaimed() async throws {
-        let app = await signedIn(.a), phone = Recordings(app)
+    @Test func aRecordingOfNobodyKnownStaysAndIsNotSpokenOf() async throws {
+        let app = App(phone: used(by: .a))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        let journal = UploadJournal(fileURL: file)
         let start = Date(timeIntervalSince1970: 1_760_000_000)
-        let second = try chunk("2", subject: "s-a", at: start.addingTimeInterval(300), session: "x", sequence: 1, state: .blocked)
-        for record in [try chunk("1", subject: "s-a", at: start, session: "x", sequence: 0), second,
-                       try chunk("3", subject: "s-a", at: start.addingTimeInterval(5 * 3600)),
-                       try chunk("4", subject: "s-b", at: start)] { await phone.journal.add(record) }
-        await phone.uploader.refresh()
-        await app.until("asked about") { phone.store.hasUnclaimed }
+        let kept = [try chunk("1", subject: "s-a", at: start, session: "x", sequence: 0),
+                    try chunk("2", subject: "s-a", at: start.addingTimeInterval(300), session: "x", sequence: 1, state: .blocked),
+                    try chunk("3", subject: "s-b", at: start)]
+        // Cut off by a crash, one of them before there was anything to hear
+        let cut = [try chunk("4", subject: "s-a", at: start, state: .recording),
+                   try chunk("5", subject: "s-a", at: start, state: .recording)]
+        try WAVFile.header(dataSize: 0).write(to: cut[1].fileURL)
+        for record in kept + cut { await journal.add(record) }
+        let phone = Recordings(app, journal: journal)
+        app.accounts.checkAuthStatus()
+        await app.until("A") { !app.accounts.isCheckingAuthStatus && app.shown == .a }
+
+        for next in [Who.a, .b, nil, .a] {
+            if let next { await app.accounts.handleOAuthCallback(url: next.link) } else { await app.accounts.signOut() }
+            #expect(app.shown == next)
+            ToastManager.shared.dismiss()
+            NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+            await phone.provoke()
+            for record in await journal.all() { await phone.store.deleteRecording(record) }
+            #expect(phone.asked.isEmpty && phone.toast == nil)
+            #expect(phone.store.state.pending.isEmpty && phone.store.unsentForCard == 0)
+            for record in kept { #expect(await journal.record(id: record.id) == record) }
+            #expect((kept + cut).allSatisfy { $0.fileExists })
+            #expect(await journal.all().count == 5)
+            #expect(await journal.all().allSatisfy { $0.member == nil })
+        }
+        // One's own go out all the same
+        await journal.add(try chunk("own", subject: "s-a", at: Date(), member: .a))
         await phone.provoke()
-        #expect(phone.asked.isEmpty && phone.store.state.pending.isEmpty && phone.store.unsentForCard == 0)
-        #expect(await phone.journal.record(id: "2") == second)
-
-        // Nothing is said of a recording until its time is named, nor of one for a subject that is not theirs
-        #expect(await phone.store.unclaimed(near: start.addingTimeInterval(-3700)) == nil)
-        #expect(await phone.store.unclaimed(near: start.addingTimeInterval(2 * 3600)) == nil)
-        let found = try #require(await phone.store.unclaimed(near: start.addingTimeInterval(1200)))
-        #expect(Set(found.chunkIds) == ["1", "2"] && found.startedAt == start && found.seconds == 4)
+        await app.until("own sent") { phone.asked == [.a] }
         await app.settle()
-        #expect(phone.asked.isEmpty)   // finding it is not yet saying that it is theirs
+        #expect(await journal.record(id: "own") == nil)
+        #expect(await journal.all().count == 5)
+        await phone.finish()
+        clean()
+    }
 
-        // Whoever was asked has to be there still
+    // MARK: - The moment a transfer starts
+
+    enum Leaving: String, CaseIterable { case other, unknown, signedOut }
+
+    /// Nothing starts for someone who left while the server answered, or while the journal was written.
+    @Test(arguments: Leaving.allCases, [true, false])
+    func nothingStartsOnceTheOwnerHasLeft(_ leaving: Leaving, direct: Bool) async throws {
+        for afterJournal in [false, true] {
+            for status in afterJournal ? [nil] : [nil, 401, 403, 500] {
+                let comment: Comment = "\(leaving) direct \(direct) afterJournal \(afterJournal) \(status ?? 200)"
+                let app = await signedIn(.a)
+                let b = app.clients.newLogin()
+                _ = try await b.auth.setSession(accessToken: Who.b.token, refreshToken: Who.b.refresh)
+                var left = false
+                let leave = {
+                    left = true
+                    switch leaving {
+                    case .other: app.clients.adopt(b); #expect(app.clients.show(Who.b.rawValue), comment)
+                    case .unknown: app.clients.adopt(b)
+                    case .signedOut: app.clients.close()
+                    }
+                }
+                // Which way to send is asked last, between the journal and the transfer
+                let phone = Recordings(app, runs: {
+                    if afterJournal, !left, app.server.calls.contains(where: { $0.name == "POST /upload/presign" }) { leave() }
+                    return direct
+                })
+                await app.settle()
+                let record = try chunk("a", subject: "s-shared", at: Date(), member: .a)
+                if !afterJournal { app.server.hold("POST /upload/presign") }
+                app.server.fail("POST /upload/presign", status)
+                await phone.journal.add(record)
+                phone.uploader.kick()
+                if !afterJournal {
+                    await app.held("POST /upload/presign")
+                    leave()
+                    app.server.release()
+                }
+                await app.until("left") { left }
+                await app.settle()
+                await phone.provoke()
+                #expect(phone.puts == 0 && phone.asked == [.a], comment)
+                #expect(await phone.journal.record(id: "a") == record, comment)   // no failure, no attempt
+                #expect(record.fileExists && phone.toast == nil, comment)
+
+                app.server.fail("POST /upload/presign", nil)
+                await app.accounts.handleOAuthCallback(url: Who.a.link)
+                await app.until("sent as A") { phone.puts == 1 }
+                #expect(phone.asked == [.a, .a], comment)
+                await phone.finish()
+            }
+        }
+        clean()
+    }
+
+    @Test func aTransferThatHasStartedIsFinished() async throws {
+        let app = await signedIn(.a), phone = Recordings(app)
+        app.server.hold("PUT /put")
+        await phone.journal.add(try chunk("a", subject: "s-shared", at: Date(), member: .a))
+        phone.uploader.kick()
+        await app.held("PUT /put")
         await app.accounts.handleOAuthCallback(url: Who.b.link)
-        #expect(await phone.store.claim(found) == false)
-        #expect(await phone.store.unclaimed(near: start)?.chunkIds == ["4"])
         await phone.provoke()
-        #expect(phone.asked.isEmpty)
-
-        await app.accounts.handleOAuthCallback(url: Who.a.link)
-        await app.until("A's subjects") { phone.store.hasUnclaimed }
-        #expect(await phone.store.claim(found))
-        await app.until("sent as A") { phone.asked == [.a, .a] }
-        await app.settle()
-        #expect(Set(await phone.journal.all().map(\.id)) == ["3", "4"])
-        #expect(await phone.store.claim(found) == false)
-        #expect(phone.asked == [.a, .a])
-
-        // Signed out, nobody is asked
-        await app.accounts.signOut()
-        await app.settle()
-        #expect(!phone.store.hasUnclaimed)
-        #expect(await phone.store.unclaimed(near: start) == nil)
+        #expect(await phone.journal.record(id: "a")?.state == .uploading)
+        app.server.release()
+        await phone.empty()
+        #expect(phone.asked == [.a] && phone.puts == 1 && phone.toast == nil)
         await phone.finish()
         clean()
     }
