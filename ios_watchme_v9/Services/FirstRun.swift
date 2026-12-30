@@ -5,7 +5,8 @@
 //  What comes up by itself after signing in, one at a time and in this order: the welcome and recording
 //  time cards (NoticeCards.swift), the question about keeping audio (AudioKeep.swift), the tip on the
 //  record button. A step starts only once the one before it is known to be over: while something is still
-//  being read, or could not be read, nothing later appears.
+//  being read, or could not be read, nothing later appears. That goes for a welcome the server has not written
+//  yet too: the time given does not open without it.
 //
 
 import SwiftUI
@@ -29,6 +30,8 @@ enum FirstRunStep: Equatable {
         switch cards.phase {
         case .loading: self = .loading
         case .failed: self = .failed
+        // The welcome belongs before all of this, and it may still be missing
+        case .loaded where audioKeep.welcomeUnknown && !cards.hadWelcome: self = .failed
         case .loaded where !cards.items.isEmpty: self = .cards
         case .loaded:
             switch audioKeep.question {
@@ -42,7 +45,7 @@ enum FirstRunStep: Equatable {
 
     /// Reads the saved choice first, then the cards: asking for the choice is also when the server adds a
     /// welcome it could not write at sign-up (platform notices.catch_up), so the cards are read with it there.
-    /// The cards are read also when the choice could not be.
+    /// The cards are read also when the choice could not be: with the welcome among them they can open.
     @MainActor
     static func load(member: String?, isAnonymous: Bool, cards: NoticeCardQueue, audioKeep: AudioKeepStore) async {
         // Keeps the question about the audio from coming up before the cards are read again

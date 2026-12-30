@@ -43,6 +43,8 @@ struct ChunkRecord: Codable, Identifiable, Equatable {
     /// Where `recordedAt` is from. The server tells the day of a recording in words only when it is the
     /// recording's own (platform docs/product/short-recordings.md). Nil for chunks journaled before 1.1.
     var timeSource: TimeSource?
+    /// Who recorded it: it is sent as them and nobody else. Nil for chunks journaled before 1.1 (19).
+    var member: String?
 
     enum TimeSource: String, Codable {
         case clock   // recorded now, by this app
@@ -53,7 +55,7 @@ struct ChunkRecord: Codable, Identifiable, Equatable {
     // subjectId is stored under its old name, so chunks journaled before 2026-11-23 still load.
     enum CodingKeys: String, CodingKey {
         case id, fileName, recordedAt, sessionId, sequence, durationSeconds, state, attempts, lastError
-        case nextRetryAt, s3Key, recovered, isFinal, sessionStartedAt, timeSource
+        case nextRetryAt, s3Key, recovered, isFinal, sessionStartedAt, timeSource, member
         case subjectId = "deviceId"
     }
 

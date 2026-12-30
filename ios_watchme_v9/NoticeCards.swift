@@ -46,6 +46,8 @@ final class NoticeCardQueue: ObservableObject {
     @Published private(set) var member: String?
     @Published private(set) var items: [Item] = []
     @Published private(set) var phase = Phase.loading
+    /// The welcome was among the cards of the last load.
+    private(set) var hadWelcome = false
     @Published private(set) var saving = false
     /// The card on screen could not be saved as read. It stays until it is, or until it is put off.
     @Published private(set) var saveFailed = false
@@ -70,6 +72,7 @@ final class NoticeCardQueue: ObservableObject {
         session = UUID()
         member = userId
         items = []
+        hadWelcome = false
         phase = .loading
         saving = false
         saveFailed = false
@@ -89,6 +92,7 @@ final class NoticeCardQueue: ObservableObject {
                     if ($0.card == .welcome) != ($1.card == .welcome) { return $0.card == .welcome }
                     return $0.notice.createdAt < $1.notice.createdAt
                 }
+            hadWelcome = items.contains { $0.card == .welcome }
             phase = .loaded
         } catch {
             guard token == session, !Task.isCancelled else { return }

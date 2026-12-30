@@ -49,7 +49,7 @@ enum SavedRecordings {
     }
 
     static func save(subjectId: String, recordedAt: String) async throws {
-        guard let userId = try? await client.auth.session.user.id.uuidString.lowercased() else {
+        guard let userId = SupabaseClientManager.shared.member?.lowercased() else {
             throw SavedRecordingsError.notSignedIn
         }
         try await client

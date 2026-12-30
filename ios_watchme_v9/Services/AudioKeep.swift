@@ -32,6 +32,30 @@ enum AudioKeepInfo {
 struct AudioKeepState: Decodable, Equatable {
     let decided: Bool
     let keep: Bool
+    /// A new member's welcome is not written yet: the time given must not open alone. The server tries again
+    /// whenever the setting is read. False from a server that does not say.
+    let welcomePending: Bool
+    /// Off, but the copies kept until then may not all be deleted yet. Also tried again by reading.
+    let cleanupPending: Bool
+
+    init(decided: Bool, keep: Bool, welcomePending: Bool = false, cleanupPending: Bool = false) {
+        self.decided = decided
+        self.keep = keep
+        self.welcomePending = welcomePending
+        self.cleanupPending = cleanupPending
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case decided, keep, welcomePending = "welcome_pending", cleanupPending = "cleanup_pending"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(decided: try values.decode(Bool.self, forKey: .decided),
+                  keep: try values.decode(Bool.self, forKey: .keep),
+                  welcomePending: try values.decodeIfPresent(Bool.self, forKey: .welcomePending) ?? false,
+                  cleanupPending: try values.decodeIfPresent(Bool.self, forKey: .cleanupPending) ?? false)
+    }
 }
 
 @MainActor
@@ -44,9 +68,13 @@ final class AudioKeepStore: ObservableObject {
     @Published private(set) var member: String?
     @Published private(set) var state: AudioKeepState?
     @Published private(set) var question = Question.loading
+    /// Whether the welcome could still be missing when the first steps were read (FirstRun.swift). Only reading
+    /// them again changes it, because the cards read together with it do not change either.
+    @Published private(set) var welcomeUnknown = false
 
-    typealias Fetch = () async throws -> AudioKeepState
-    typealias Save = (_ keep: Bool) async throws -> AudioKeepState
+    // On the main actor: the member a request is for is taken before anyone else can appear on screen
+    typealias Fetch = @MainActor () async throws -> AudioKeepState
+    typealias Save = @MainActor (_ keep: Bool) async throws -> AudioKeepState
     private let fetch: Fetch
     private let save: Save
     private var request = UUID()
@@ -68,6 +96,7 @@ final class AudioKeepStore: ObservableObject {
         self.member = member
         state = nil
         question = .loading
+        welcomeUnknown = false
         guard member != nil else { return }
         guard !isAnonymous else {
             question = .settled
@@ -78,18 +107,33 @@ final class AudioKeepStore: ObservableObject {
         guard token == request, !Task.isCancelled else { return }
         guard let current, asked == generation else {
             question = .failed
+            welcomeUnknown = true
             return
         }
         state = current
         question = current.decided ? .settled : .open
+        welcomeUnknown = current.welcomePending
     }
 
-    func refresh() async {
+    /// Another account came on screen, or none: nothing known about the last one may be shown or changed.
+    func memberChanged() {
+        request = UUID()
+        member = nil
+        state = nil
+        question = .loading
+        welcomeUnknown = false
+    }
+
+    /// Reads the setting as it is now, which is also when the server finishes a deletion that was cut short.
+    /// Never sends an earlier choice again: it may have been changed since, also on another phone.
+    /// False when it could not be read.
+    @discardableResult
+    func refresh() async -> Bool {
         let asked = generation
-        if let current = try? await fetch(), asked == generation {
-            state = current
-            if question == .failed && current.decided { question = .settled }
-        }
+        guard let current = try? await fetch(), asked == generation else { return false }
+        state = current
+        if question != .loading && current.decided { question = .settled }
+        return true
     }
 
     /// Close the question without an answer; nothing is recorded and it is asked again at the next start.
@@ -97,7 +141,9 @@ final class AudioKeepStore: ObservableObject {
         if question == .open { question = .settled }
     }
 
-    func set(_ keep: Bool) async throws {
+    /// `chosenBy`: who was on screen when the person chose. Nothing is sent once that is someone else.
+    func set(_ keep: Bool, chosenBy: String? = nil) async throws {
+        guard chosenBy == nil || chosenBy == member else { return }
         let asked = generation
         // Also when it fails: the server may have changed it before the answer was lost
         defer { if asked == generation { RecordingAudio.reset() } }
@@ -134,6 +180,8 @@ struct AudioKeepPromptView: View {
     @ObservedObject var store: AudioKeepStore
     @State private var isSaving = false
     @State private var errorMessage: String?
+    /// The answer was sent, but it is not known whether it was saved
+    @State private var isUnsure = false
 
     var body: some View {
         NavigationStack {
@@ -145,11 +193,16 @@ struct AudioKeepPromptView: View {
                         Text(errorMessage)
                             .font(.caption)
                             .foregroundColor(.accentCoral)
+                        if isUnsure {
+                            Button("保存できたか確認する") { Task { await recheck() } }
+                                .frame(minHeight: 44)
+                                .disabled(isSaving)
+                        }
                     }
 
                     VStack(spacing: 12) {
                         Button {
-                            Task { await choose(true) }
+                            choose(true)
                         } label: {
                             Text("音声を残す")
                                 .fontWeight(.semibold)
@@ -159,7 +212,7 @@ struct AudioKeepPromptView: View {
                         .buttonStyle(.borderedProminent)
 
                         Button {
-                            Task { await choose(false) }
+                            choose(false)
                         } label: {
                             Text("残さない（通常3日で削除）")
                                 .fontWeight(.semibold)
@@ -188,16 +241,33 @@ struct AudioKeepPromptView: View {
         .interactiveDismissDisabled(true)
     }
 
-    private func choose(_ keep: Bool) async {
+    private func choose(_ keep: Bool) {
+        let member = store.member
+        isSaving = true
+        isUnsure = false
+        Task {
+            defer { isSaving = false }
+            do {
+                try await store.set(keep, chosenBy: member)
+            } catch let error as SignInRequiredError {
+                errorMessage = "\(error.localizedDescription)「あとで決める」で閉じてから、マイページでログアウトできます。"
+            } catch {
+                errorMessage = "保存できたか確認できませんでした。通信状況を確かめて、もう一度お試しください。"
+                isUnsure = true
+            }
+        }
+    }
+
+    /// Closes the question when the answer had been saved.
+    private func recheck() async {
         isSaving = true
         defer { isSaving = false }
-        do {
-            try await store.set(keep)
-        } catch let error as SignInRequiredError {
-            errorMessage = "\(error.localizedDescription)「あとで決める」で閉じてから、マイページでログアウトできます。"
-        } catch {
-            errorMessage = "保存できませんでした。通信状況を確かめて、もう一度お試しください。"
+        guard await store.refresh() else {
+            errorMessage = "確認できませんでした。通信状況を確かめて、もう一度お試しください。"
+            return
         }
+        errorMessage = "まだ保存されていません。もう一度お選びください。"
+        isUnsure = false
     }
 }
 
@@ -208,6 +278,18 @@ struct AudioKeepRow: View {
     @State private var showDetails = false
     @State private var isSaving = false
     @State private var errorMessage: String?
+    @State private var needsCheck = false
+
+    private static let unread = "いまの設定を確認できませんでした。通信状況を確かめて、もう一度お試しください。"
+
+    /// What the row says below the switch, and whether it offers to look again.
+    static func problem(_ state: AudioKeepState?, error: String?, needsCheck: Bool) -> (text: String, canCheck: Bool)? {
+        if let error { return (error, needsCheck) }
+        if state?.cleanupPending == true {
+            return ("音声を残さない設定は保存されていますが、再生用のコピーの削除がまだ終わっていない可能性があります。確認すると、残りの削除をもう一度試します。", true)
+        }
+        return nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -230,7 +312,7 @@ struct AudioKeepRow: View {
                     get: { store.state?.keep ?? false },
                     set: { newValue in
                         if newValue {
-                            Task { await save(true) }
+                            save(true)
                         } else {
                             confirmOff = true
                         }
@@ -242,22 +324,35 @@ struct AudioKeepRow: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
 
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.caption)
-                    .foregroundColor(.accentCoral)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
+            if let problem = Self.problem(store.state, error: errorMessage, needsCheck: needsCheck) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(problem.text)
+                        .font(.caption)
+                        .foregroundColor(.accentCoral)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if problem.canCheck {
+                        Button("もう一度確認する") { Task { await check() } }
+                            .font(.caption.weight(.semibold))
+                            .frame(minHeight: 44)
+                            .disabled(isSaving)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
             }
 
             Divider()
                 .background(Color(.separator))
         }
-        .task { await store.refresh() }
+        .task {
+            // Quietly, unless there is nothing to show without it
+            if await !store.refresh(), store.state == nil { needsCheck = true; errorMessage = Self.unread }
+        }
+        .onChange(of: store.member) { errorMessage = nil }
         .alert("音声を残すのをやめますか？", isPresented: $confirmOff) {
             Button("キャンセル", role: .cancel) { }
             Button("やめる", role: .destructive) {
-                Task { await save(false) }
+                save(false)
             }
         } message: {
             Text("あなたがオーナーの分析対象について、これまでに残した再生用のコピーは削除されます。ほかのオーナーが残す設定にしている分は残ります。当社サーバーの一時保存用の音声は、保存から通常3日で削除され、それまでは再生できます。")
@@ -279,14 +374,31 @@ struct AudioKeepRow: View {
         }
     }
 
-    private func save(_ keep: Bool) async {
+    private func save(_ keep: Bool) {
+        let member = store.member
         isSaving = true
         errorMessage = nil
-        defer { isSaving = false }
-        do {
-            try await store.set(keep)
-        } catch {
-            errorMessage = "変更できませんでした。もう一度お試しください。"
+        Task {
+            defer { isSaving = false }
+            do {
+                try await store.set(keep, chosenBy: member)
+            } catch {
+                guard member == store.member else { return }
+                // It may have been saved although the answer was lost or the deletion failed
+                errorMessage = "変更が完了したか確認できませんでした。いまの設定を確認してください。"
+                needsCheck = true
+            }
         }
+    }
+
+    /// Read the setting again. What was chosen before is not sent again.
+    private func check() async {
+        isSaving = true
+        defer { isSaving = false }
+        let member = store.member
+        let read = await store.refresh()
+        guard member == store.member else { return }
+        errorMessage = read ? nil : Self.unread
+        needsCheck = !read
     }
 }

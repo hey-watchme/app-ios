@@ -19,7 +19,11 @@ class NetworkManager: ObservableObject {
     private var userAccountManager: UserAccountManager?
     private var subjectManager: SubjectManager?
     
-    init(userAccountManager: UserAccountManager? = nil, subjectManager: SubjectManager? = nil) {
+    private let clients: SupabaseClientManager
+
+    init(userAccountManager: UserAccountManager? = nil, subjectManager: SubjectManager? = nil,
+         clients: SupabaseClientManager = .shared) {
+        self.clients = clients
         self.userAccountManager = userAccountManager
         self.subjectManager = subjectManager
         
@@ -666,7 +670,7 @@ class NetworkManager: ObservableObject {
         if let appleAuthorizationCode {
             body = try JSONSerialization.data(withJSONObject: ["apple_authorization_code": appleAuthorizationCode])
         }
-        _ = try await accountRequest(method: "DELETE", path: "/account", body: body)
+        _ = try await accountRequest(method: "DELETE", path: "/account", body: body, as: userId)
         print("✅ アカウント削除成功: \(userId)")
     }
 
@@ -692,13 +696,13 @@ class NetworkManager: ObservableObject {
     }
 
     /// POST /account/register: finish making the signed-in login a member. Safe to repeat. Returns whether it
-    /// is one; throws SignInRequiredError when it may not be made one.
-    func registerMember(mode: MemberRegistration.Mode, name: String?) async throws -> Bool {
+    /// is one; throws SignInRequiredError when it may not be made one. The login may not be the app's yet.
+    func registerMember(mode: MemberRegistration.Mode, name: String?, login: LoginSession) async throws -> Bool {
         struct Answer: Decodable { let registered: Bool }
         var body = ["mode": mode.rawValue]
         if let name, !name.isEmpty { body["name"] = name }
         let data = try await accountRequest(method: "POST", path: "/account/register",
-                                            body: try JSONSerialization.data(withJSONObject: body))
+                                            body: try JSONSerialization.data(withJSONObject: body), login: login)
         return try JSONDecoder().decode(Answer.self, from: data).registered
     }
 
@@ -725,25 +729,39 @@ class NetworkManager: ObservableObject {
     }
 
     /// Whether the signed-in user keeps audio for playback (GET /account/audio-keep).
+    @MainActor
     func fetchAudioKeep() async throws -> AudioKeepState {
-        let data = try await accountRequest(method: "GET", path: "/account/audio-keep")
+        let data = try await accountRequest(method: "GET", path: "/account/audio-keep", as: clients.member)
         return try JSONDecoder().decode(AudioKeepState.self, from: data)
     }
 
     /// Record the choice (PUT /account/audio-keep). Turning it off deletes the kept audio
-    /// of this account.s subjects on the server.
+    /// of this account.s subjects on the server. On the main actor, so that it is sent as the member on screen
+    /// when the person chose, or not at all.
+    @MainActor
     func setAudioKeep(_ keep: Bool) async throws -> AudioKeepState {
         let body: [String: Any] = ["keep": keep, "policy_version": AudioKeepInfo.policyVersion]
         let data = try await accountRequest(method: "PUT", path: "/account/audio-keep",
-                                            body: try JSONSerialization.data(withJSONObject: body))
+                                            body: try JSONSerialization.data(withJSONObject: body), as: clients.member)
         return try JSONDecoder().decode(AudioKeepState.self, from: data)
     }
 
-    private func accountRequest(method: String, path: String, body: Data? = nil) async throws -> Data {
+    /// Sent as `member` (the one on screen when it is left out) and nobody else, or as a login being signed in.
+    private func accountRequest(method: String, path: String, body: Data? = nil, as member: String? = nil,
+                                login: LoginSession? = nil) async throws -> Data {
+        let member = member ?? clients.member
         guard let url = URL(string: "\(serverURL)\(path)") else {
             throw NSError(domain: "NetworkManager", code: -1, userInfo: [NSLocalizedDescriptionKey: "無効なURL"])
         }
-        guard let bearer = await SupabaseClientManager.shared.bearerToken() else {
+        let bearer: String?
+        if let login {
+            bearer = "Bearer \(try await login.auth.session.accessToken)"
+        } else if let member {
+            bearer = await clients.bearerToken(for: member)
+        } else {
+            bearer = nil
+        }
+        guard let bearer else {
             throw NSError(domain: "NetworkManager", code: 401, userInfo: [NSLocalizedDescriptionKey: "ログインし直してからもう一度お試しください"])
         }
         var request = URLRequest(url: url)
@@ -755,7 +773,7 @@ class NetworkManager: ObservableObject {
             request.httpBody = body
         }
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await clients.urlSession.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw NSError(domain: "NetworkManager", code: -2, userInfo: [NSLocalizedDescriptionKey: "サーバーの応答が読めませんでした"])
         }

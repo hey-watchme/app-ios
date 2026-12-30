@@ -99,6 +99,14 @@
 
 ---
 
+## 🔁 復元・ログイン・ログアウトの競合（2026-12-30）
+
+- ログインと復元は、1回ごとに別の `LoginSession`（専用の AuthClient とトークンの控え）で行う。会員と確認できた時点で、保存・画面・通信をまとめて切り替える（`UserAccountManager.publish`、`Services/SupabaseClientManager.swift`）
+- 置き換えられた古いログインは、後から更新に成功しても端末の保存に書けない。SDK 2.30.2 は更新結果を無条件に保存するため、画面の更新を止めるだけでは防げない
+- 通信のトークンは `bearerToken(for:)`・`database(as:)`・`client` から取る。表示中（または指定した）会員のログインでなければトークンは付かない。`client.auth` は使わない
+- 失敗・取消したログインは何も変えない。途中だった復元は再開する
+- 試験は `ios_watchme_v9Tests/AccountSwitchTests.swift`（実際の SDK と模擬サーバー）
+
 ## 🔑 認証方式
 
 ### 1. 匿名認証（Anonymous Authentication）

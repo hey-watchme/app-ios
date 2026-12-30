@@ -139,6 +139,12 @@ final class ChunkUploader: NSObject, ObservableObject {
 
     /// A chunk whose file is being written. Journaled at once so a crash can be recovered.
     func chunkStarted(_ record: ChunkRecord) async {
+        var record = record
+        record.member = SupabaseClientManager.shared.member
+        // A recording stays with who started it
+        if let session = record.sessionId, let first = await journal.records(sessionId: session).first {
+            record.member = first.member
+        }
         await journal.add(record)
         await refresh()
     }
@@ -304,6 +310,7 @@ final class ChunkUploader: NSObject, ObservableObject {
 
         let waiting = await journal.records(in: .recorded)
             .filter { ($0.nextRetryAt ?? .distantPast) <= now && !inFlight.contains($0.id) }
+            .filter { Self.maySend($0, shown: SupabaseClientManager.shared.member) }
             .sorted { $0.recordedAt < $1.recordedAt }
             .prefix(slots)
         for record in waiting {
@@ -335,6 +342,12 @@ final class ChunkUploader: NSObject, ObservableObject {
             await journal.update(id: id) { $0.state = .recorded; $0.nextRetryAt = nil }
         }
         print("🔁 [Uploader] took over \(ids.count) transfer(s) waiting in the background session")
+    }
+
+    /// Someone else's chunk waits until they are signed in again.
+    static func maySend(_ record: ChunkRecord, shown: String?) -> Bool {
+        guard let owner = record.member, let shown else { return true }
+        return owner.lowercased() == shown.lowercased()
     }
 
     private func beginUpload(_ record: ChunkRecord, direct: Bool) async {
@@ -427,9 +440,11 @@ final class ChunkUploader: NSObject, ObservableObject {
         request.httpMethod = "POST"
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let bearer = await SupabaseClientManager.shared.bearerToken() {
-            request.setValue(bearer, forHTTPHeaderField: "Authorization")
-        }
+        // Also before the restore at launch is done, or in the background without one: the login on the phone counts
+        let clients = SupabaseClientManager.shared
+        let member = record.member ?? clients.member ?? clients.login.userId?.uuidString
+        guard let member, let bearer = await clients.bearerToken(for: member) else { throw PresignError.http(401, nil) }
+        request.setValue(bearer, forHTTPHeaderField: "Authorization")
         request.httpBody = try JSONSerialization.data(withJSONObject: Self.presignBody(record))
 
         let (data, response) = try await URLSession.shared.data(for: request)

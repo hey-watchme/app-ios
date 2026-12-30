@@ -458,7 +458,7 @@ struct MainAppView: View {
     private func retryFirstRun() async {
         guard let member, firstRunStep == .failed, !firstRunRetrying else { return }
         firstRunRetrying = true
-        if audioKeep.question == .failed {
+        if audioKeep.question == .failed || audioKeep.welcomeUnknown {
             await FirstRunStep.load(member: member, isAnonymous: userAccountManager.isAnonymousUser,
                                     cards: noticeCards, audioKeep: audioKeep)
         } else {

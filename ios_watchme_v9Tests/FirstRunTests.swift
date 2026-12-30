@@ -142,4 +142,122 @@ struct FirstRunTests {
         await first.value
         #expect(asked == ["b"] && FirstRunStep(member: "b", cards: cards, audioKeep: audio) == .ready)
     }
+
+    // MARK: - What the server says is still missing (GET /account/audio-keep, 2026-12-30)
+
+    private func grant() throws -> ios_watchme_v9.Notification {
+        let json = #"{"id":"\#(UUID())","type":"event","title":"t","message":"m","created_at":0,"metadata":{"card":"grant","minutes":60}}"#
+        return try JSONDecoder().decode(ios_watchme_v9.Notification.self, from: Data(json.utf8))
+    }
+
+    @Test func fieldsAServerDoesNotSendAreFalse() throws {
+        func read(_ more: String) throws -> AudioKeepState {
+            try JSONDecoder().decode(AudioKeepState.self, from: Data(#"{"decided":true,"keep":false\#(more)}"#.utf8))
+        }
+        #expect(try read("") == AudioKeepState(decided: true, keep: false))
+        #expect(try read(#","welcome_pending":null,"cleanup_pending":null"#) == AudioKeepState(decided: true, keep: false))
+        #expect(try read(#","welcome_pending":true,"cleanup_pending":false"#).welcomePending)
+        #expect(try read(#","kept_audio_deleted":3,"cleanup_pending":true"#).cleanupPending)
+    }
+
+    @Test func theTimeGivenDoesNotOpenWithoutItsWelcome() async throws {
+        let welcome = try card(), time = try grant()
+        // The server could not write the welcome, or could not be asked
+        for offline in [false, true] {
+            var rows = [time], missing = true
+            let audio = AudioKeepStore(fetch: {
+                if missing && offline { throw Offline() }
+                if !missing { rows = [time, welcome] }
+                return AudioKeepState(decided: false, keep: false, welcomePending: missing)
+            }, save: { AudioKeepState(decided: true, keep: $0, welcomePending: missing) })
+            let cards = NoticeCardQueue(fetch: { _ in rows }, markRead: { _, _ in })
+            func load() async { await FirstRunStep.load(member: "u", isAnonymous: false, cards: cards, audioKeep: audio) }
+            func step() -> FirstRunStep { FirstRunStep(member: "u", cards: cards, audioKeep: audio) }
+            await load()
+            #expect(cards.items.count == 1 && step() == .failed)   // not .loading: it offers to try again
+            await load()
+            #expect(step() == .failed)
+            // My Page reads the setting too; the cards read before it are still without the welcome
+            missing = false
+            await audio.refresh()
+            #expect(step() == .failed && audio.welcomeUnknown)
+            await load()
+            #expect(step() == .cards && cards.items.map(\.card) == [.welcome, .grant(minutes: 60, monthly: false)])
+            await cards.closeFirst()
+            await cards.closeFirst()
+            #expect(step() == .audioKeep)
+            try await audio.set(true)
+            #expect(step() == .ready)
+        }
+    }
+
+    @Test func nobodyElseIsHeldUp() async throws {
+        let welcome = try card(), time = try grant()
+        // (cards, pending, first step): read already or no welcome due; no time given; the welcome is there after all
+        for (rows, pending, first) in [([time], false, FirstRunStep.cards), ([], false, .ready),
+                                       ([welcome], false, .cards), ([time, welcome], true, .cards)] {
+            let audio = AudioKeepStore(fetch: { AudioKeepState(decided: true, keep: false, welcomePending: pending) },
+                                       save: { AudioKeepState(decided: true, keep: $0) })
+            let cards = NoticeCardQueue(fetch: { _ in rows }, markRead: { _, _ in })
+            await FirstRunStep.load(member: "u", isAnonymous: false, cards: cards, audioKeep: audio)
+            #expect(FirstRunStep(member: "u", cards: cards, audioKeep: audio) == first)
+            while !cards.items.isEmpty { await cards.closeFirst() }
+            #expect(FirstRunStep(member: "u", cards: cards, audioKeep: audio) == .ready)
+        }
+    }
+
+    @Test func turningItOffIsCheckedAndNeverSentAgain() async throws {
+        var server = AudioKeepState(decided: true, keep: true), puts: [Bool] = [], failing = true
+        let audio = AudioKeepStore(fetch: { server }, save: { keep in
+            puts.append(keep)
+            server = AudioKeepState(decided: true, keep: keep, cleanupPending: failing)
+            if failing { throw Offline() }   // saved, but the deletion failed or the answer was lost
+            return server
+        })
+        await audio.syncAfterSignIn(member: "u", isAnonymous: false)
+        await #expect(throws: Offline.self) { try await audio.set(false, chosenBy: "u") }
+        #expect(audio.state?.keep == true)   // not known yet
+        #expect(await audio.refresh() && audio.state?.keep == false && audio.state?.cleanupPending == true)
+        #expect(AudioKeepRow.problem(audio.state, error: nil, needsCheck: false)?.canCheck == true)
+        // Turned on again on another phone meanwhile: reading shows that, and changes nothing
+        server = AudioKeepState(decided: true, keep: true)
+        #expect(await audio.refresh() && audio.state?.keep == true)
+        #expect(AudioKeepRow.problem(audio.state, error: nil, needsCheck: false) == nil)
+        #expect(puts == [false])
+        failing = false
+        try await audio.set(false, chosenBy: "u")
+        #expect(puts == [false, false] && audio.state?.cleanupPending == false)
+        #expect(AudioKeepRow.problem(audio.state, error: "e", needsCheck: true)?.canCheck == true)
+    }
+
+    @Test func aFirstAnswerThatWasSavedClosesTheQuestion() async throws {
+        var server = AudioKeepState(decided: false, keep: false)
+        let audio = AudioKeepStore(fetch: { server }, save: { _ in throw Offline() })
+        await audio.syncAfterSignIn(member: "u", isAnonymous: false)
+        await #expect(throws: Offline.self) { try await audio.set(false, chosenBy: "u") }
+        #expect(await audio.refresh() && audio.question == .open)
+        server = AudioKeepState(decided: true, keep: false, cleanupPending: true)
+        #expect(await audio.refresh() && audio.question == .settled)
+    }
+
+    @Test func aChoiceIsNotSentForAnotherMember() async throws {
+        var puts = 0, late: CheckedContinuation<AudioKeepState, Never>?, slow = false
+        let audio = AudioKeepStore(fetch: {
+            if slow { return await withCheckedContinuation { late = $0 } }
+            return AudioKeepState(decided: true, keep: true)
+        }, save: { puts += 1; return AudioKeepState(decided: true, keep: $0) })
+        await audio.syncAfterSignIn(member: "a", isAnonymous: false)
+        slow = true
+        let reading = Task { await audio.refresh() }
+        while late == nil { await Task.yield() }
+        audio.memberChanged()
+        RecordingAudio.reset()   // both at once when the account on screen changes (UserAccountManager)
+        late?.resume(returning: AudioKeepState(decided: true, keep: true, cleanupPending: true))
+        #expect(await reading.value == false && audio.state == nil && audio.member == nil)
+        try await audio.set(false, chosenBy: "a")
+        slow = false
+        await audio.syncAfterSignIn(member: "b", isAnonymous: false)
+        try await audio.set(false, chosenBy: "a")
+        #expect(puts == 0 && audio.state?.keep == true)
+    }
 }

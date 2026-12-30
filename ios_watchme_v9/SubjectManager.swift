@@ -72,7 +72,12 @@ final class SubjectManager: ObservableObject {
     // The key keeps its old name so the selection survives the update (same id value).
     private let selectedSubjectIDKey = "watchme_selected_device_id"
 
-    init() {
+    private let clients: SupabaseClientManager
+    /// Moves on with every load and every change of account; what an older load brings is dropped.
+    private var loadId = UUID()
+
+    init(clients: SupabaseClientManager = .shared) {
+        self.clients = clients
         if let saved = UserDefaults.standard.string(forKey: selectedSubjectIDKey) {
             selectedSubjectID = saved
         }
@@ -88,12 +93,21 @@ final class SubjectManager: ObservableObject {
 
     // MARK: - Loading
 
-    /// Load the user's subjects (and the sample) and keep a valid selection.
-    func loadSubjects(for userId: String) async {
-        await MainActor.run { state = .loading }
+    /// Load the user's subjects (and the sample) and keep a valid selection. False when they could not be
+    /// loaded, or `userId` is not the member on screen (any more).
+    @discardableResult
+    func loadSubjects(for userId: String) async -> Bool {
+        let id = await MainActor.run { () -> UUID? in
+            guard clients.isShown(userId) else { return nil }
+            state = .loading
+            loadId = UUID()
+            return loadId
+        }
+        guard let id else { return false }
         do {
             let subjects = try await fetchSubjects(userId: userId)
-            await MainActor.run {
+            return await MainActor.run {
+                guard id == loadId else { return false }
                 loadedForAccount = userId
                 state = .available(subjects)
                 // The sample shown in sample mode (signed out) is never saved; after signing in
@@ -104,10 +118,14 @@ final class SubjectManager: ObservableObject {
                     || !subjects.contains(where: { $0.subjectId == selectedSubjectID }) {
                     selectedSubjectID = defaultSelection(from: subjects)
                 }
+                return true
             }
         } catch {
             print("❌ Failed to load subjects: \(error)")
-            await MainActor.run { state = .error(error.localizedDescription) }
+            await MainActor.run {
+                if id == loadId { state = .error(error.localizedDescription) }
+            }
+            return false
         }
     }
 
@@ -115,21 +133,23 @@ final class SubjectManager: ObservableObject {
     /// read the sample only). The selection is not saved, so a later sign-in starts on the
     /// user's own subject.
     func loadSampleForGuest() async {
-        let alreadyShown = await MainActor.run { () -> Bool in
+        let id = await MainActor.run { () -> UUID? in
+            guard clients.member == nil else { return nil }
             if case .available(let current) = state,
                current.count == 1, current.first?.isDemo == true,
                selectedSubjectID == current.first?.subjectId {
-                return true
+                return nil
             }
-            if case .available = state { return false }
-            state = .loading
-            return false
+            if case .available = state {} else { state = .loading }
+            loadId = UUID()
+            return loadId
         }
-        if alreadyShown { return }
+        guard let id else { return }
 
         do {
             let sample = try await fetchSample()
             await MainActor.run {
+                guard id == loadId else { return }
                 // The list and the selection together, so the dashboard is laid out once.
                 loadedForAccount = nil
                 state = .available(sample.map { [$0] } ?? [])
@@ -138,13 +158,15 @@ final class SubjectManager: ObservableObject {
         } catch {
             print("❌ Failed to load the sample: \(error)")
             await MainActor.run {
+                guard id == loadId else { return }
                 state = .error("サンプルを読み込めませんでした。通信状況を確かめてください。")
             }
         }
     }
 
     private func fetchSubjects(userId: String) async throws -> [SubjectEntry] {
-        let rows: [MemberRow] = try await supabase
+        guard let database = try await clients.database(as: userId) else { throw CancellationError() }
+        let rows: [MemberRow] = try await database
             .from("subject_members")
             .select("role, subjects(\(SubjectRow.fields))")
             .eq("user_id", value: userId)
@@ -166,7 +188,7 @@ final class SubjectManager: ObservableObject {
     }
 
     private func fetchSample() async throws -> SubjectEntry? {
-        let rows: [SubjectRow] = try await supabase
+        let rows: [SubjectRow] = try await clients.client
             .from("subjects")
             .select(SubjectRow.fields)
             .eq("subject_id", value: Self.sampleSubjectID)
@@ -188,9 +210,13 @@ final class SubjectManager: ObservableObject {
 
     /// Add a subject: the subject and the caller's membership in one call (create_subject).
     /// Returns its id. The profile fields are written afterwards with a normal update.
+    /// For `userId` and nobody else; the member on screen when it is left out.
     @discardableResult
-    func createSubject(name: String = "") async throws -> String {
-        let id: String = try await supabase
+    func createSubject(name: String = "", as userId: String? = nil) async throws -> String {
+        guard let userId = userId ?? clients.member, let database = try await clients.database(as: userId) else {
+            throw SubjectManagerError.noSubjectReturned
+        }
+        let id: String = try await database
             .rpc("create_subject", params: CreateSubjectParams(p_name: name, p_timezone: TimeZone.current.identifier))
             .execute()
             .value
@@ -213,7 +239,7 @@ final class SubjectManager: ObservableObject {
     /// Join the subject an invite is for, as `userId` and nobody else. Returns its id.
     private func acceptInvite(code: String, userId: String) async throws -> String {
         do {
-            guard let database = try await SupabaseClientManager.shared.database(as: userId) else {
+            guard let database = try await clients.database(as: userId) else {
                 throw SubjectManagerError.accountChanged
             }
             let id: String = try await database
@@ -297,6 +323,7 @@ final class SubjectManager: ObservableObject {
 
     @MainActor
     func clearState() {
+        loadId = UUID()
         loadedForAccount = nil
         state = .idle
         selectedSubjectID = nil
@@ -338,7 +365,12 @@ final class SubjectManager: ObservableObject {
         }
         Task {
             do {
-                try await SupabaseClientManager.shared.client
+                guard let database = try await clients.database(as: userId) else {
+                    // Not signed in as them (yet): saved after the next sign-in or restore
+                    UserDefaults.standard.set(token, forKey: "pending_apns_token")
+                    return
+                }
+                try await database
                     .from("users")
                     .update(["apns_token": token, "apns_environment": PushPermission.environment])
                     .eq("user_id", value: userId)
