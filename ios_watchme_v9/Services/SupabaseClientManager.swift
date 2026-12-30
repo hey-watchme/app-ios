@@ -117,6 +117,9 @@ final class SupabaseClientManager: @unchecked Sendable {
         return shown?.uuidString
     }
 
+    /// `member` may have changed. Posted before the screen has caught up, on whichever thread changed it.
+    static let memberChanged = Foundation.Notification.Name("SupabaseClientManager.memberChanged")
+
     func isShown(_ userId: String) -> Bool { member != nil && member == UUID(uuidString: userId)?.uuidString }
 
     /// A login to sign in with. Changes nothing of the app until it is adopted.
@@ -143,6 +146,7 @@ final class SupabaseClientManager: @unchecked Sendable {
         current = login
         shown = nil
         lock.unlock()
+        NotificationCenter.default.post(name: Self.memberChanged, object: self)
         old.changes?.cancel()
         Task { await old.auth.stopAutoRefresh() }
         follow(login)
@@ -154,6 +158,7 @@ final class SupabaseClientManager: @unchecked Sendable {
         let owned = UUID(uuidString: userId).map { $0 == current.userId } ?? false
         shown = owned ? current.userId : nil
         lock.unlock()
+        NotificationCenter.default.post(name: Self.memberChanged, object: self)
         Task { await updateRealtime() }
         return owned
     }

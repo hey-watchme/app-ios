@@ -24,8 +24,14 @@ struct RecordingState {
     var sessionChunksFinished = 0   // closed so far in this session
     var sessionChunksDelivered = 0  // confirmed by the server so far in this session
 
-    // Sending: everything on the device the server has not confirmed (not the chunk being written)
+    /// The recording under way was started by someone who is no longer on screen. It stays theirs.
+    var startedByOther = false
+
+    // Sending: everything of the member on screen the server has not confirmed (not the chunk being written)
     var pending: [ChunkRecord] = []
+    /// Subjects with recordings on the device whose member is not known (journaled before 1.1 (19)). Nothing else
+    /// about them is shown.
+    var unclaimedSubjects: Set<String> = []
 
     /// The recording the toast at the top says is being sent
     var announcedSending: String?
@@ -97,16 +103,17 @@ final class RecordingStore: ObservableObject {
 
     init(
         audioService: AudioRecorderService? = nil,
+        uploader: ChunkUploader? = nil,
         subjectManager: SubjectManager,
         userAccountManager: UserAccountManager
     ) {
         self.audioService = audioService ?? AudioRecorderService()
-        self.uploader = ChunkUploader.shared
+        self.uploader = uploader ?? ChunkUploader.shared
         self.subjectManager = subjectManager
         self.userAccountManager = userAccountManager
 
         setupBindings()
-        uploader.start()
+        self.uploader.start()
     }
 
     // MARK: - Bindings
@@ -141,6 +148,11 @@ final class RecordingStore: ObservableObject {
         uploader.onSendingStarted = { [weak self] record in self?.handleSendingStarted(record) }
         uploader.onChunkFailed = { [weak self] record in self?.handleChunkFailed(record) }
 
+        NotificationCenter.default.publisher(for: SupabaseClientManager.memberChanged)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.handleMemberChanged() }
+            .store(in: &cancellables)
+
         // The stop button of the lock screen Live Activity
         NotificationCenter.default.publisher(for: .watchMeStopRecordingRequested)
             .receive(on: DispatchQueue.main)
@@ -167,6 +179,63 @@ final class RecordingStore: ObservableObject {
         await uploader.refresh()
         state.isInitialized = true
     }
+
+    // MARK: - Whose recordings
+
+    private var knownMember: String?
+    /// Who started the recording under way, and what it was started with
+    private var sessionMember: String?
+    private var sessionQuota: RecordingQuota?
+    private var sessionDeadline: Date?
+    private var remindOnceKnown = false
+    private var remindedUnclaimed = Set<String>()
+
+    func isShown(_ member: String) -> Bool { uploader.isShown(member) }
+
+    /// Someone else is on screen, or nobody: what was shown is not about them. The recordings stay on the phone.
+    private func handleMemberChanged() {
+        guard uploader.member != knownMember else { return }
+        let left = knownMember != nil
+        knownMember = uploader.member
+        endSendingToast()
+        switch ToastManager.shared.currentToast?.type {
+        case .working, .progress: ToastManager.shared.dismiss()
+        default: break
+        }
+        if left {
+            state.clearError()
+            state.quota = nil
+            state.stoppedByQuota = false
+        }
+        lastPendingReminderAt = nil
+        showSession()
+        handlePendingChanged(uploader.pending)
+        if remindOnceKnown { remindPendingIfAny() }
+    }
+
+    /// The time left of a recording's owner is nobody else's to see.
+    private func showSession() {
+        let mine = sessionMember.map(isShown) ?? true
+        state.startedByOther = state.isRecording && !mine
+        state.startingQuota = mine ? sessionQuota : nil
+        state.sessionDeadline = mine ? sessionDeadline : nil
+    }
+
+    /// There are recordings of unknown origin for a subject this member may record: they may be theirs.
+    var hasUnclaimed: Bool { !state.unclaimedSubjects.isDisjoint(with: recordableSubjects) }
+
+    private var recordableSubjects: Set<String> {
+        guard let account = userAccountManager.effectiveUserId, isShown(account),
+              account.lowercased() == subjectManager.loadedForAccount?.lowercased(),
+              case .available(let entries) = subjectManager.state else { return [] }
+        return Set(entries.filter { $0.canRecord && !$0.isDemo }.map(\.subjectId))
+    }
+
+    func unclaimed(near date: Date) async -> UnclaimedRecording? {
+        await uploader.unclaimed(near: date, subjects: recordableSubjects)
+    }
+
+    func claim(_ recording: UnclaimedRecording) async -> Bool { await uploader.claim(recording) }
 
     private let startGate = RecordingStartGate()
     var isStarting: Bool { startGate.isStarting }
@@ -242,12 +311,15 @@ final class RecordingStore: ObservableObject {
 
         do {
             try audioService.configureAudioSession()
-            let sessionId = try audioService.startSession(subjectId: subjectId, timezone: subjectManager.selectedTimezone,
+            let sessionId = try audioService.startSession(subjectId: subjectId, member: userId,
+                                                          timezone: subjectManager.selectedTimezone,
                                                           limitSeconds: remaining)
             quotaEndsSession = remaining.map { $0 < AudioRecorderService.maxSessionSeconds } ?? false
-            state.startingQuota = quota
-            state.sessionDeadline = Date().addingTimeInterval(quota.sessionSeconds(maximum: AudioRecorderService.maxSessionSeconds))
+            sessionMember = userId
+            sessionQuota = quota
+            sessionDeadline = Date().addingTimeInterval(quota.sessionSeconds(maximum: AudioRecorderService.maxSessionSeconds))
             state.isRecording = true
+            showSession()
             uploader.isRecording = true
             state.isInterrupted = false
             state.recordingStartTime = Date()
@@ -336,7 +408,8 @@ final class RecordingStore: ObservableObject {
         let timezone = subjectManager.selectedTimezone
         var shown = -1
         let result = try await AudioImporter.importFile(
-            at: url, originalDates: originalDates, subjectId: subjectId, timezone: timezone,
+            at: url, originalDates: originalDates, subjectId: subjectId, member: account, timezone: timezone,
+            uploader: uploader,
             shouldSend: { startedAt, duration in
                 try validateTarget()
                 let day: String?
@@ -366,13 +439,15 @@ final class RecordingStore: ObservableObject {
             }
         ) { progress in
             let percent = Int(progress * 100)
-            guard percent != shown else { return }
+            // Whoever signed in meanwhile hears nothing of it; it goes on, and stays the recording of who chose it
+            guard percent != shown, self.isShown(account) else { return }
             shown = percent
             ToastManager.shared.showProgressWithPhase(phase: "音声を取り込み中...", subtitle: "\(percent)%", progress: progress)
         }
 
         guard let result else { return }
         ImportNotices.shared.pin(ImportNotice(account: account, subject: subjectId, date: result.startedAt, timezone: timezone))
+        guard isShown(account) else { return }
         importSessions[result.sessionId] = result.chunkCount
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ja_JP")
@@ -402,6 +477,7 @@ final class RecordingStore: ObservableObject {
     }
 
     func deleteRecording(_ record: ChunkRecord) async {
+        guard uploader.isMine(record) else { return }
         await uploader.delete(id: record.id)
     }
 
@@ -417,6 +493,7 @@ final class RecordingStore: ObservableObject {
 
     private func handleChunkStarted(_ record: ChunkRecord) {
         uploader.activeRecordingIds.insert(record.id)
+        sessionMember = record.member
         Task { await uploader.chunkStarted(record) }
     }
 
@@ -437,6 +514,17 @@ final class RecordingStore: ObservableObject {
         state.currentSessionId = nil
         stopRecordingTimer()
         RecordingLiveActivity.end()
+        let mine = sessionMember.map(isShown) ?? true
+        sessionMember = nil
+        sessionQuota = nil
+        sessionDeadline = nil
+        state.startedByOther = false
+        guard mine else {
+            stoppedByUser = nil
+            ToastManager.shared.announce(title: "録音を止めて、端末に残しました",
+                                         subtitle: "録音を始めた会員でログインすると送ります")
+            return
+        }
 
         switch reason {
         case .stopped:
@@ -501,7 +589,9 @@ final class RecordingStore: ObservableObject {
     // MARK: - Uploader events
 
     private func handlePendingChanged(_ pending: [ChunkRecord]) {
-        state.pending = pending.filter { !uploader.activeRecordingIds.contains($0.id) }
+        let closed = pending.filter { !uploader.activeRecordingIds.contains($0.id) }
+        state.pending = closed.filter(uploader.isMine)
+        state.unclaimedSubjects = Set(closed.filter { $0.member == nil && $0.state != .recording }.map(\.subjectId))
         if let sessionId = state.currentSessionId ?? lastSessionId {
             let waiting = pending.filter { $0.sessionId == sessionId && $0.state != .recording }.count
             state.sessionChunksDelivered = max(0, lastSessionChunks - waiting)
@@ -564,9 +654,16 @@ final class RecordingStore: ObservableObject {
     /// At most every 5 minutes, when the app comes to the foreground and nothing is in progress.
     private func remindPendingIfAny() {
         guard !state.isRecording else { return }
+        remindOnceKnown = uploader.member == nil
+        guard let member = uploader.member else { return }
         if let last = lastPendingReminderAt, Date().timeIntervalSince(last) < 300 { return }
         let waiting = state.pending.filter { $0.state != .uploading }
-        guard !waiting.isEmpty else { return }
+        guard !waiting.isEmpty else {
+            if hasUnclaimed, remindedUnclaimed.insert(member).inserted {
+                ToastManager.shared.showInfo(title: "確認が必要な録音があります", subtitle: "録音画面で見られます")
+            }
+            return
+        }
         lastPendingReminderAt = Date()
         let blocked = waiting.filter { $0.state == .blocked }.count
         ToastManager.shared.showError(

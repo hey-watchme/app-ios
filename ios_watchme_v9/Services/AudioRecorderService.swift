@@ -45,6 +45,8 @@ final class AudioRecorderService: NSObject {
     private struct ActiveSession {
         let id: String
         let subjectId: String
+        /// Who started it. Every chunk is theirs, whoever is signed in by then.
+        let member: String
         let timezone: TimeZone
         let startedAt: Date
         var nextSequence = 0
@@ -96,7 +98,13 @@ final class AudioRecorderService: NSObject {
 
     // MARK: - Init
 
-    override init() {
+    private let makeRecorder: (URL, [String: Any]) throws -> AVAudioRecorder
+    private let activate: () throws -> Void
+
+    init(makeRecorder: @escaping (URL, [String: Any]) throws -> AVAudioRecorder = { try AVAudioRecorder(url: $0, settings: $1) },
+         activate: @escaping () throws -> Void = AudioRecorderService.configureSharedSession) {
+        self.makeRecorder = makeRecorder
+        self.activate = activate
         super.init()
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
@@ -121,7 +129,7 @@ final class AudioRecorderService: NSObject {
     // MARK: - Session control
 
     func configureAudioSession() throws {
-        try Self.configureSharedSession()
+        try activate()
     }
 
     /// The one audio session setup of the app (recording and the level meter share it, so
@@ -153,11 +161,12 @@ final class AudioRecorderService: NSObject {
 
     /// Start a session. Returns its id. Throws when nothing was recorded.
     /// `limitSeconds` stops the session early (what is left of the month); never beyond the per-recording limit.
-    func startSession(subjectId: String, timezone: TimeZone, limitSeconds: TimeInterval? = nil) throws -> String {
+    func startSession(subjectId: String, member: String, timezone: TimeZone, limitSeconds: TimeInterval? = nil) throws -> String {
         guard session == nil else { throw RecordingError.alreadyRecording }
         try ensureFreeSpace()
 
-        let newSession = ActiveSession(id: UUID().uuidString, subjectId: subjectId, timezone: timezone, startedAt: Date())
+        let newSession = ActiveSession(id: UUID().uuidString, subjectId: subjectId, member: member,
+                                       timezone: timezone, startedAt: Date())
         session = newSession
         do {
             try startChunk()
@@ -209,7 +218,7 @@ final class AudioRecorderService: NSObject {
             AVLinearPCMIsFloatKey: false,
             AVLinearPCMIsBigEndianKey: false,
         ]
-        let next = try AVAudioRecorder(url: url, settings: settings)
+        let next = try makeRecorder(url, settings)
         next.delegate = self
         next.isMeteringEnabled = true
         guard next.prepareToRecord(), next.record() else {
@@ -231,7 +240,7 @@ final class AudioRecorderService: NSObject {
         chunkStarted.send(ChunkRecord(
             id: chunk.id, fileName: fileName, subjectId: active.subjectId, recordedAt: now,
             sessionId: active.id, sequence: chunk.sequence, durationSeconds: nil, state: .recording,
-            sessionStartedAt: active.firstChunkAt, timeSource: .clock
+            sessionStartedAt: active.firstChunkAt, timeSource: .clock, member: active.member
         ))
         scheduleRotation()
         print("🎙️ AudioRecorderService: chunk \(chunk.sequence) started - \(fileName)")
@@ -321,7 +330,7 @@ final class AudioRecorderService: NSObject {
     private func tryResume(trigger: String) {
         guard let active = session, active.interrupted else { return }
         do {
-            try Self.configureSharedSession()
+            try activate()
             try startChunk()   // clears `interrupted`
             stopResumeTimer()
             interruptionChanged.send(false)
@@ -374,7 +383,7 @@ final class AudioRecorderService: NSObject {
         RecordingEventLog.write("watchdog: recorder not recording (recorder=\(recorder != nil)); restarting \(Self.routeSummary())")
         finishCurrentChunk()
         do {
-            try Self.configureSharedSession()
+            try activate()
             try startChunk()
         } catch {
             // Treat it like an interruption: keep the session and keep trying.

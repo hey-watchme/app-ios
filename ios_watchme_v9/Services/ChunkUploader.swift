@@ -16,6 +16,9 @@
 //    the pipeline starts when the object lands in S3, nothing else is needed from here.
 //  - Failures back off (10 s, 20 s, ... up to 10 min) and are retried forever, except
 //    4xx answers that a retry cannot fix, which park the chunk as `blocked` for a person.
+//  - A chunk is sent only as the member who started the recording, and only while they are the one
+//    on screen. Somebody else's chunks, and those of nobody known, stay on the phone unmentioned
+//    (QA 2026-12-30).
 //  See platform/docs/long-recording.md.
 //
 
@@ -45,7 +48,10 @@ final class ChunkUploader: NSObject, ObservableObject {
     /// Handed over by the AppDelegate when iOS relaunches the app for finished background transfers.
     var backgroundCompletionHandler: (() -> Void)?
 
-    private let journal = UploadJournal.shared
+    private let journal: UploadJournal
+    private let clients: SupabaseClientManager
+    private let api: URLSession
+    private let transfers: URLSession?          // instead of the two sessions below (tests)
     private var inFlight = Set<String>()        // ids being presigned / handed to the session
     private var started = false
     private let pathMonitor = NWPathMonitor()
@@ -80,6 +86,7 @@ final class ChunkUploader: NSObject, ObservableObject {
 
     /// Transfers the app sends itself. They work in the background as long as the app runs.
     private lazy var directSession: URLSession = {
+        if let transfers { return transfers }
         let config = URLSessionConfiguration.default
         config.waitsForConnectivity = true         // a dead spot waits instead of failing at once
         config.timeoutIntervalForRequest = 60
@@ -88,6 +95,7 @@ final class ChunkUploader: NSObject, ObservableObject {
     }()
 
     private lazy var session: URLSession = {
+        if let transfers { return transfers }
         let config = URLSessionConfiguration.background(withIdentifier: Self.backgroundSessionIdentifier)
         config.isDiscretionary = false
         config.sessionSendsLaunchEvents = true
@@ -95,7 +103,12 @@ final class ChunkUploader: NSObject, ObservableObject {
         return URLSession(configuration: config, delegate: self, delegateQueue: .main)
     }()
 
-    private override init() {
+    init(journal: UploadJournal = .shared, clients: SupabaseClientManager = .shared, api: URLSession = .shared,
+         transfers: URLSession? = nil) {
+        self.journal = journal
+        self.clients = clients
+        self.api = api
+        self.transfers = transfers
         super.init()
     }
 
@@ -129,22 +142,72 @@ final class ChunkUploader: NSObject, ObservableObject {
             Task { @MainActor in self?.keepRunningUntilSent() }
         }
 
+        // Whoever is on screen now: their recordings go out, everybody else's stop
+        NotificationCenter.default.addObserver(forName: SupabaseClientManager.memberChanged, object: clients, queue: nil) { [weak self] _ in
+            Task { @MainActor in
+                self?.tellRecovered()
+                self?.kick()
+            }
+        }
+
         Task {
             await reconcile()
             kick()
         }
     }
 
+    // MARK: - Whose recordings
+
+    /// The member on screen; nil while nobody is signed in or it is not known yet.
+    var member: String? { clients.member }
+    func isShown(_ member: String) -> Bool { clients.isShown(member) }
+
+    /// Only the member who started a recording may see it, hear of it or send it.
+    func isMine(_ record: ChunkRecord) -> Bool { Self.maySend(record, shown: clients.member) }
+
+    /// The file name is taken by a recording that is not `member`'s (or of nobody known).
+    func keepsForOthers(fileName: String, than member: String) async -> Bool {
+        await journal.all().contains { $0.fileName == fileName && $0.member?.lowercased() != member.lowercased() }
+    }
+
+    /// The recording of unknown origin that started nearest to `date`, within an hour of it. The person has to
+    /// know when they recorded: nothing is shown of a recording they do not name.
+    func unclaimed(near date: Date, subjects: Set<String>) async -> UnclaimedRecording? {
+        guard let member else { return nil }
+        return Dictionary(grouping: await journal.all()) { $0.sessionId ?? $0.id }.values
+            .filter { $0.allSatisfy { $0.member == nil && $0.state != .recording && subjects.contains($0.subjectId) } }
+            .map { UnclaimedRecording(member: member, chunks: $0) }
+            .filter { abs($0.startedAt.timeIntervalSince(date)) <= 3600 }
+            .min { abs($0.startedAt.timeIntervalSince(date)) < abs($1.startedAt.timeIntervalSince(date)) }
+    }
+
+    /// `recording.member` has said that it is theirs: from here on it is sent as them. False when they are no
+    /// longer on screen, or it has been claimed meanwhile.
+    func claim(_ recording: UnclaimedRecording) async -> Bool {
+        guard isShown(recording.member) else { return false }
+        var claimed = false
+        for id in recording.chunkIds {
+            await journal.update(id: id) {
+                guard $0.member == nil else { return }
+                $0.member = recording.member
+                if $0.state == .blocked { $0.state = .recorded }
+                $0.nextRetryAt = nil
+                $0.lastError = nil
+            }
+            if await journal.record(id: id)?.member == recording.member { claimed = true }
+        }
+        await refresh()
+        kick()
+        return claimed
+    }
+
     // MARK: - Enqueue
 
+    func record(id: String) async -> ChunkRecord? { await journal.record(id: id) }
+
     /// A chunk whose file is being written. Journaled at once so a crash can be recovered.
+    /// `record.member` is who started the recording, never who is on screen now.
     func chunkStarted(_ record: ChunkRecord) async {
-        var record = record
-        record.member = SupabaseClientManager.shared.member
-        // A recording stays with who started it
-        if let session = record.sessionId, let first = await journal.records(sessionId: session).first {
-            record.member = first.member
-        }
         await journal.add(record)
         await refresh()
     }
@@ -166,7 +229,7 @@ final class ChunkUploader: NSObject, ObservableObject {
         }
         await refresh()
         if let record {
-            if announce { onSendingStarted?(record) }
+            if announce, isMine(record) { onSendingStarted?(record) }
             kick()
         }
     }
@@ -178,7 +241,7 @@ final class ChunkUploader: NSObject, ObservableObject {
             return true
         } catch WAVFile.RepairError.tooShort {
             await delete(id: item.id)
-            if !continuation {
+            if !continuation, isMine(item) {
                 ToastManager.shared.showInfo(title: "録音が短すぎました", subtitle: "1秒を超えて録音してください。")
             }
         } catch {
@@ -199,10 +262,10 @@ final class ChunkUploader: NSObject, ObservableObject {
 
     // MARK: - Commands from the UI
 
-    /// Retry everything that is waiting, ignoring backoff. Blocked chunks are retried too
+    /// Retry everything of the member on screen that is waiting, ignoring backoff. Blocked chunks are retried too
     /// (the person may have fixed the cause, e.g. linked the device again).
     func retryAllNow() async {
-        for record in await journal.all() where record.state == .recorded || record.state == .blocked {
+        for record in await journal.all() where isMine(record) && (record.state == .recorded || record.state == .blocked) {
             await journal.update(id: record.id) { $0.nextRetryAt = nil; $0.state = .recorded }
         }
         await refresh()
@@ -265,7 +328,8 @@ final class ChunkUploader: NSObject, ObservableObject {
                 $0.nextRetryAt = nil
             }
             print("🩹 [Uploader] recovered a chunk cut off by a crash: \(record.fileName) (\(Int(duration)) s)")
-            ToastManager.shared.showInfo(title: "前回の録音を復旧しました", subtitle: "途中で終わった録音（約\(Int(duration))秒）を送ります")
+            if let member = record.member { recovered[member.lowercased(), default: 0] += duration }
+            tellRecovered()
         } catch WAVFile.RepairError.tooShort {
             try? FileManager.default.removeItem(at: record.fileURL)
             await journal.remove(id: record.id)
@@ -277,6 +341,15 @@ final class ChunkUploader: NSObject, ObservableObject {
             }
             print("❌ [Uploader] could not recover \(record.fileName): \(error)")
         }
+    }
+
+    /// Seconds recovered after a crash, by member. At launch it is not known yet who is there: they are told once
+    /// they are on screen, and nobody else is.
+    private var recovered: [String: Double] = [:]
+
+    private func tellRecovered() {
+        guard let member, let duration = recovered.removeValue(forKey: member.lowercased()) else { return }
+        ToastManager.shared.showInfo(title: "前回の録音を復旧しました", subtitle: "途中で終わった録音（約\(Int(duration))秒）を送ります")
     }
 
     // MARK: - Sending
@@ -304,13 +377,14 @@ final class ChunkUploader: NSObject, ObservableObject {
         }
 
         let now = Date()
-        let uploading = await journal.records(in: .uploading).count
+        // Somebody else's transfer still under way does not hold up this member's
+        let uploading = await journal.records(in: .uploading).filter(isMine).count
         let slots = maxConcurrentUploads - uploading - inFlight.count
         guard slots > 0 else { return }
 
         let waiting = await journal.records(in: .recorded)
             .filter { ($0.nextRetryAt ?? .distantPast) <= now && !inFlight.contains($0.id) }
-            .filter { Self.maySend($0, shown: SupabaseClientManager.shared.member) }
+            .filter(isMine)
             .sorted { $0.recordedAt < $1.recordedAt }
             .prefix(slots)
         for record in waiting {
@@ -329,7 +403,7 @@ final class ChunkUploader: NSObject, ObservableObject {
     /// server counts a chunk once however often it arrives.
     private func takeOverBackgroundUploads() async {
         let stuck = await journal.records(in: .uploading)
-            .filter { directTasks[$0.id] == nil && !inFlight.contains($0.id) }
+            .filter { isMine($0) && directTasks[$0.id] == nil && !inFlight.contains($0.id) }
         guard !stuck.isEmpty else { return }
         let ids = Set(stuck.map(\.id))
         for task in await session.allTasks {
@@ -344,9 +418,9 @@ final class ChunkUploader: NSObject, ObservableObject {
         print("🔁 [Uploader] took over \(ids.count) transfer(s) waiting in the background session")
     }
 
-    /// Someone else's chunk waits until they are signed in again.
+    /// Someone else's chunk waits until they are on screen again, a chunk of nobody known until it is claimed.
     static func maySend(_ record: ChunkRecord, shown: String?) -> Bool {
-        guard let owner = record.member, let shown else { return true }
+        guard let owner = record.member, let shown else { return false }
         return owner.lowercased() == shown.lowercased()
     }
 
@@ -398,6 +472,8 @@ final class ChunkUploader: NSObject, ObservableObject {
                 task.resume()
             }
             print("📤 [Uploader] PUT started (\(direct ? "direct" : "background")): \(record.fileName) -> \(presigned.key)")
+        } catch is CancellationError {
+            // Whose recording it is went off the screen, and nothing was asked for. Not a failure: it waits for them like the rest
         } catch let error as PresignError where error.isPermanent {
             await fail(record.id, message: error.localizedDescription, permanent: true)
         } catch {
@@ -440,14 +516,15 @@ final class ChunkUploader: NSObject, ObservableObject {
         request.httpMethod = "POST"
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        // Also before the restore at launch is done, or in the background without one: the login on the phone counts
-        let clients = SupabaseClientManager.shared
-        let member = record.member ?? clients.member ?? clients.login.userId?.uuidString
-        guard let member, let bearer = await clients.bearerToken(for: member) else { throw PresignError.http(401, nil) }
+        // Only as who recorded it, while they are on screen, also after waiting for the token
+        guard let member = record.member, clients.isShown(member) else { throw CancellationError() }
+        let bearer = await clients.bearerToken(for: member)
+        guard clients.isShown(member) else { throw CancellationError() }
+        guard let bearer else { throw PresignError.http(401, nil) }
         request.setValue(bearer, forHTTPHeaderField: "Authorization")
         request.httpBody = try JSONSerialization.data(withJSONObject: Self.presignBody(record))
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await api.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw PresignError.badResponse }
         guard http.statusCode == 200 else {
             let detail = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["detail"] as? String
@@ -577,7 +654,10 @@ final class ChunkUploader: NSObject, ObservableObject {
         Task { @MainActor in
             guard self.finishingTask != .invalid, self.directTasks.isEmpty, self.inFlight.isEmpty else { return }
             // A chunk still being closed counts too: it is about to be sent
-            let unsent = await self.journal.all().filter { $0.state != .blocked }
+            // and so is a transfer under way. What waits for somebody else does not.
+            let unsent = await self.journal.all().filter {
+                $0.state == .recording || $0.state == .uploading || ($0.state == .recorded && self.isMine($0))
+            }
             guard unsent.isEmpty else { return }
             self.endFinishingTask()
         }
@@ -606,7 +686,7 @@ final class ChunkUploader: NSObject, ObservableObject {
             }
         }) else { return }
         print("❌ [Uploader] \(record.fileName): \(message) (attempt \(record.attempts), \(permanent ? "blocked" : "retry at \(record.nextRetryAt!)"))")
-        if permanent || record.attempts <= 2 {
+        if permanent || record.attempts <= 2, isMine(record) {
             onChunkFailed?(record)
         }
         await refresh()
@@ -623,8 +703,23 @@ final class ChunkUploader: NSObject, ObservableObject {
         await journal.remove(id: id)
         await refresh()
         print("✅ [Uploader] delivered: \(record.fileName)")
-        onChunkUploaded?(record)
+        if isMine(record) { onChunkUploaded?(record) }
         kick()
+    }
+}
+
+/// A recording whose member is not known, and the member who is asked whether it is theirs.
+struct UnclaimedRecording: Equatable {
+    let member: String
+    let chunkIds: [String]
+    let startedAt: Date
+    let seconds: Double
+
+    init(member: String, chunks: [ChunkRecord]) {
+        self.member = member
+        chunkIds = chunks.map(\.id)
+        startedAt = chunks.compactMap(\.sessionStartedAt).min() ?? chunks.map(\.recordedAt).min() ?? .distantPast
+        seconds = chunks.compactMap(\.durationSeconds).reduce(0, +)
     }
 }
 
