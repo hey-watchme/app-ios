@@ -395,7 +395,7 @@ struct JoinSubjectSheet: View {
 
     @State private var cameraAllowed: Bool? = nil
     @EnvironmentObject private var recordingStore: RecordingStore
-    @StateObject private var invite = InviteConfirmation()
+    @ObservedObject private var invite = InviteConfirmation.shared
     @State private var errorMessage: String? = nil
 
     var body: some View {
@@ -403,7 +403,7 @@ struct JoinSubjectSheet: View {
             ZStack {
                 Color.black.ignoresSafeArea()
                 switch cameraAllowed {
-                case _ where invite.request != nil:
+                case _ where invite.request?.source == .scan:
                     InviteConfirmationView(invite: invite, accountName: userAccountManager.currentUser?.profile?.name,
                                            accountEmail: userAccountManager.currentUser?.email, onAccept: join)
                 case .some(true):
@@ -434,6 +434,7 @@ struct JoinSubjectSheet: View {
         }
         .task { await askCamera() }
         .interactiveDismissDisabled(invite.phase == .joining)
+        .onDisappear { invite.screenClosed(.scan) }
         .onChange(of: userAccountManager.currentUser?.id) { _, id in invite.memberChanged(to: id) }
     }
 
@@ -469,14 +470,16 @@ struct JoinSubjectSheet: View {
     }
 
     private func handle(_ text: String) {
-        guard invite.request == nil, errorMessage == nil else { return }
+        guard invite.request?.source != .scan, errorMessage == nil else { return }
         guard let code = SubjectInvite.code(in: text) else {
             errorMessage = "WatchMe の招待の QR ではありません"
             return
         }
         guard let userId = userAccountManager.currentUser?.id else { return }
         HapticManager.shared.playSelectionHaptic()
-        invite.ask(code: code, member: userId)
+        if !invite.ask(code: code, member: userId, source: .scan) {
+            errorMessage = "先に開いた招待を確認しています。その確認が終わってから、もう一度読んでください。"
+        }
     }
 
     private func join() {
@@ -489,7 +492,8 @@ struct JoinSubjectSheet: View {
                     }
                 }
             ) else { return }
-            toastManager.showSuccess(title: "\(name)を追加しました")
+            toastManager.showSuccess(title: "\(name)を追加しました",
+                                     subtitle: invite.otherArrived ? InviteConfirmationView.otherInviteAfter : nil)
             dismiss()
             onJoined()
         }

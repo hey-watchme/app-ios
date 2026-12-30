@@ -98,10 +98,10 @@ struct MainAppView: View {
     /// The first steps could not be read, and the person chose to go on without them
     @State private var firstRunPostponed = false
     @State private var firstRunRetrying = false
-    @StateObject private var invite = InviteConfirmation()
+    @ObservedObject private var invite = InviteConfirmation.shared
     @State private var inviteWindow = InviteWindow()
-    /// An invite opened while the app is still finding out who is signed in
-    @State private var heldInvite: String?
+    /// Invites opened while the app is still finding out who is signed in; only the first is asked about
+    @State private var heldInvites: [String] = []
     @State private var showMicTip = false
     @AppStorage("has_seen_mic_tip") private var hasSeenMicTip = false
 
@@ -146,7 +146,7 @@ struct MainAppView: View {
 
     /// The question about an invite waits for the first steps; it never covers them.
     private var showsInvite: Bool {
-        invite.request != nil && (firstRunStep == .ready || firstRunStep == .failed)
+        invite.request?.source == .link && (firstRunStep == .ready || firstRunStep == .failed)
     }
 
     var body: some View {
@@ -387,9 +387,8 @@ struct MainAppView: View {
             UserDefaults.standard.removeObject(forKey: "pendingResearchConsent")
             firstRunPostponed = false
             firstRunRetrying = false
-            async let cards: Void = noticeCards.load(userId: member)
-            async let choice: Void = audioKeep.syncAfterSignIn(member: member, isAnonymous: userAccountManager.isAnonymousUser)
-            _ = await (cards, choice)
+            await FirstRunStep.load(member: member, isAnonymous: userAccountManager.isAnonymousUser,
+                                    cards: noticeCards, audioKeep: audioKeep)
         }
         .onChange(of: firstRunStep) { _, step in
             guard step == .ready, let member else {
@@ -406,9 +405,10 @@ struct MainAppView: View {
         }
         .onChange(of: userAccountManager.currentUser?.id) { _, id in invite.memberChanged(to: id) }
         .onChange(of: userAccountManager.isCheckingAuthStatus) { _, checking in
-            guard !checking, let code = heldInvite else { return }
-            heldInvite = nil
-            askToJoin(code: code)
+            guard !checking else { return }
+            let held = heldInvites
+            heldInvites = []
+            held.forEach(askToJoin)
         }
         .onChange(of: showsInvite) { _, shows in
             guard shows else {
@@ -442,7 +442,7 @@ struct MainAppView: View {
                     return
                 }
                 if userAccountManager.isCheckingAuthStatus {
-                    heldInvite = code
+                    heldInvites.append(code)
                 } else {
                     askToJoin(code: code)
                 }
@@ -458,9 +458,11 @@ struct MainAppView: View {
     private func retryFirstRun() async {
         guard let member, firstRunStep == .failed, !firstRunRetrying else { return }
         firstRunRetrying = true
-        if noticeCards.phase == .failed { await noticeCards.load(userId: member) }
-        if self.member == member, audioKeep.question == .failed {
-            await audioKeep.syncAfterSignIn(member: member, isAnonymous: userAccountManager.isAnonymousUser)
+        if audioKeep.question == .failed {
+            await FirstRunStep.load(member: member, isAnonymous: userAccountManager.isAnonymousUser,
+                                    cards: noticeCards, audioKeep: audioKeep)
+        } else {
+            await noticeCards.load(userId: member)
         }
         firstRunRetrying = false
     }
@@ -488,7 +490,8 @@ struct MainAppView: View {
                     }
                 }
             ) else { return }
-            toastManager.showSuccess(title: "\(name)を追加しました")
+            toastManager.showSuccess(title: "\(name)を追加しました",
+                                     subtitle: invite.otherArrived ? InviteConfirmationView.otherInviteAfter : nil)
         }
     }
 

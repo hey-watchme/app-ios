@@ -40,6 +40,19 @@ enum FirstRunStep: Equatable {
         }
     }
 
+    /// Reads the saved choice first, then the cards: asking for the choice is also when the server adds a
+    /// welcome it could not write at sign-up (platform notices.catch_up), so the cards are read with it there.
+    /// The cards are read also when the choice could not be.
+    @MainActor
+    static func load(member: String?, isAnonymous: Bool, cards: NoticeCardQueue, audioKeep: AudioKeepStore) async {
+        // Keeps the question about the audio from coming up before the cards are read again
+        cards.reset(for: member)
+        await audioKeep.syncAfterSignIn(member: member, isAnonymous: isAnonymous)
+        // Another account meanwhile: its own load reads its cards
+        guard !Task.isCancelled, audioKeep.member == member else { return }
+        await cards.load(userId: member)
+    }
+
     /// Members who got through it once on this phone are not told when it cannot be read (starting the
     /// app without a connection is ordinary); it is read again when the app comes back to the front.
     static func isDone(for member: String) -> Bool {

@@ -4,7 +4,7 @@
 //
 //  Notices shown as a full page: the welcome (what the app is for, how to use it) and the recording time given
 //  (a voucher). The server writes them as rows of the notification screen (platform backend/common/notices.py,
-//  metadata "card"); the unread ones open by themselves, oldest first. A card is over only once it is saved as
+//  metadata "card"); the unread ones open by themselves, the welcome first, then oldest first. A card is over only once it is saved as
 //  read, so each is shown once per account. They can be opened again from the notification screen.
 //
 
@@ -65,21 +65,30 @@ final class NoticeCardQueue: ObservableObject {
         self.markRead = markRead
     }
 
-    func load(userId: String?) async {
-        let token = UUID()
-        session = token
+    /// Nothing is known about this member's cards until the next load.
+    func reset(for userId: String?) {
+        session = UUID()
         member = userId
         items = []
         phase = .loading
         saving = false
         saveFailed = false
+    }
+
+    func load(userId: String?) async {
+        reset(for: userId)
+        let token = session
         guard let userId else { return }
         do {
             let notices = try await fetch(userId)
             guard token == session, !Task.isCancelled else { return }
             items = notices.filter { !$0.isRead }
-                .sorted { $0.createdAt < $1.createdAt }
                 .compactMap { notice in notice.card.map { Item(notice: notice, card: $0) } }
+                // A welcome the server had to add later is newer than the time given, but still comes first
+                .sorted {
+                    if ($0.card == .welcome) != ($1.card == .welcome) { return $0.card == .welcome }
+                    return $0.notice.createdAt < $1.notice.createdAt
+                }
             phase = .loaded
         } catch {
             guard token == session, !Task.isCancelled else { return }

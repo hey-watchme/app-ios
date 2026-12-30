@@ -95,4 +95,51 @@ struct FirstRunTests {
         await old.value
         #expect(audio.member == "b" && audio.question == .settled && audio.state?.keep == true)
     }
+
+    @Test func theCardsAreReadAfterTheServerAddedAMissingWelcome() async throws {
+        let welcome = try card()
+        var rows: [ios_watchme_v9.Notification] = []
+        var offline = true
+        var steps: [FirstRunStep] = []
+        var cards: NoticeCardQueue!
+        var audio: AudioKeepStore!
+        audio = AudioKeepStore(fetch: {
+            if offline { throw Offline() }
+            rows = [welcome]
+            return AudioKeepState(decided: false, keep: false)
+        }, save: { AudioKeepState(decided: true, keep: $0) })
+        cards = NoticeCardQueue(fetch: { _ in
+            steps.append(FirstRunStep(member: "u", cards: cards, audioKeep: audio))
+            return rows
+        }, markRead: { _, _ in })
+        func step() -> FirstRunStep { FirstRunStep(member: "u", cards: cards, audioKeep: audio) }
+        await FirstRunStep.load(member: "u", isAnonymous: false, cards: cards, audioKeep: audio)
+        // The choice could not be read; the cards were, and there are none
+        #expect(cards.phase == .loaded && step() == .failed)
+        offline = false
+        await FirstRunStep.load(member: "u", isAnonymous: false, cards: cards, audioKeep: audio)
+        #expect(cards.items.map(\.id) == [welcome.id] && step() == .cards)
+        // The question did not come up before the cards were read again
+        #expect(steps == [.loading, .loading])
+        await cards.closeFirst()
+        #expect(step() == .audioKeep)
+    }
+
+    @Test func aLateChoiceOfThePreviousMemberLoadsNoCards() async {
+        var pending: CheckedContinuation<AudioKeepState, Never>?
+        var asked: [String] = []
+        var delay = true
+        let audio = AudioKeepStore(fetch: {
+            if delay { return await withCheckedContinuation { pending = $0 } }
+            return AudioKeepState(decided: true, keep: false)
+        }, save: { AudioKeepState(decided: true, keep: $0) })
+        let cards = NoticeCardQueue(fetch: { asked.append($0); return [] }, markRead: { _, _ in })
+        let first = Task { await FirstRunStep.load(member: "a", isAnonymous: false, cards: cards, audioKeep: audio) }
+        while pending == nil { await Task.yield() }
+        delay = false
+        await FirstRunStep.load(member: "b", isAnonymous: false, cards: cards, audioKeep: audio)
+        pending?.resume(returning: AudioKeepState(decided: false, keep: false))
+        await first.value
+        #expect(asked == ["b"] && FirstRunStep(member: "b", cards: cards, audioKeep: audio) == .ready)
+    }
 }

@@ -63,9 +63,10 @@ struct NoticeInboxTests {
         #expect(inbox.writeFailed && inbox.unread == 2)
         failWrite = false
         await inbox.markRead(rows[1].id, for: owner)
-        #expect(!inbox.writeFailed && inbox.unread == 1)
+        // The card failed together with it, and is still there to retry
+        #expect(inbox.writeFailed && inbox.unread == 1)
         await inbox.markRead(for: owner)
-        #expect(inbox.unread == 0)
+        #expect(!inbox.writeFailed && inbox.unread == 0)
     }
 
     @Test func lateResponseCannotReplaceNewerResultOrAnotherMember() async throws {
@@ -171,5 +172,56 @@ struct NoticeInboxTests {
         arrives = true
         await inbox.markRead(for: owner)
         #expect(!inbox.writeFailed && inbox.unread == 0)
+    }
+
+    @Test func aFailureIsKeptWhateverElseIsSaved() async throws {
+        let owner = member.uuidString
+        var rows = [try row(member), try row(nil, type: "global"), try row(member), try row(member)]
+        let ids = rows.map(\.id)
+        var refused: Set<UUID> = [ids[0], ids[2]]
+        var written: [[UUID]] = []
+        let inbox = NoticeInbox(fetch: { _ in rows }, write: { _, targets in
+            written.append(targets.map(\.id))
+            if targets.contains(where: { refused.contains($0.id) }) { throw URLError(.timedOut) }
+            for i in rows.indices where targets.contains(where: { $0.id == rows[i].id }) { rows[i].isRead = true }
+        })
+        await inbox.start(owner)
+        await inbox.markRead(ids[0], for: owner)
+        // Another one saved, a card saved, another one failing
+        await inbox.markRead(ids[1], for: owner)
+        #expect(inbox.writeFailed && inbox.unread == 3)
+        rows[3].isRead = true
+        await inbox.confirmRead(ids[3], for: owner)
+        #expect(inbox.writeFailed && inbox.unread == 2)
+        await inbox.markRead(ids[2], for: owner)
+        written = []
+        await inbox.retryWrite(for: owner)
+        #expect(written == [[ids[0], ids[2]]] && inbox.writeFailed && inbox.unread == 2)
+        // One of the two goes through by itself: only the other is left to retry
+        refused = [ids[2]]
+        await inbox.markRead(ids[0], for: owner)
+        #expect(inbox.writeFailed && inbox.unread == 1)
+        refused = []
+        written = []
+        await inbox.retryWrite(for: owner)
+        #expect(written == [[ids[2]]] && !inbox.writeFailed && inbox.unread == 0)
+    }
+
+    @Test func failuresOfOneMemberAreNotRetriedForAnother() async throws {
+        let shared = try row(nil, type: "global")
+        let other = UUID().uuidString
+        var writes = 0
+        let inbox = NoticeInbox(fetch: { _ in [shared] }, write: { _, _ in
+            writes += 1
+            throw URLError(.timedOut)
+        })
+        await inbox.start(member.uuidString)
+        await inbox.markRead(for: member.uuidString)
+        #expect(inbox.writeFailed)
+        await inbox.start(other)
+        #expect(!inbox.writeFailed && inbox.unread == 1)
+        await inbox.retryWrite(for: other)
+        await inbox.retryWrite(for: member.uuidString)
+        #expect(writes == 1)
     }
 }

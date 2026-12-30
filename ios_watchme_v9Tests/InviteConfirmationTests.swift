@@ -86,4 +86,59 @@ struct InviteConfirmationTests {
         }
         #expect(await invite.accept(as: "a", isRecording: false) { _, _ in "name" } == "name")
     }
+
+    @Test func anOpenQuestionIsNeverSwappedForAnotherInvite() async {
+        let other = String(repeating: "b", count: 32)
+        let invite = InviteConfirmation()
+        var joined: [String] = []
+        #expect(invite.ask(code: code, member: "a", source: .scan))
+        let first = invite.request
+        // The same invite opened again is no other invite
+        #expect(!invite.ask(code: code, member: "a") && !invite.otherArrived)
+        #expect(!invite.ask(code: other, member: "a") && invite.otherArrived)
+        #expect(invite.request == first && invite.phase == .asking)
+        // Also after a failure, where the button says to try again
+        _ = await invite.accept(as: "a", isRecording: false) { _, _ in throw URLError(.timedOut) }
+        #expect(!invite.ask(code: other, member: "a") && invite.request == first)
+        #expect(await invite.accept(as: "a", isRecording: false) { code, _ in joined.append(code); return "name" } == "name")
+        #expect(joined == [code])
+        // Opened again once the first is answered
+        #expect(invite.ask(code: other, member: "a") && !invite.otherArrived && invite.phase == .asking)
+        invite.cancel()
+        #expect(invite.ask(code: code, member: "a") && invite.request?.code == code)
+    }
+
+    @Test func anInviteArrivingWhileJoiningIsNotTaken() async {
+        let invite = InviteConfirmation()
+        var pending: CheckedContinuation<String, Never>?
+        invite.ask(code: code, member: "a")
+        let join = Task {
+            await invite.accept(as: "a", isRecording: false) { _, _ in await withCheckedContinuation { pending = $0 } }
+        }
+        while pending == nil { await Task.yield() }
+        #expect(!invite.ask(code: String(repeating: "b", count: 32), member: "a"))
+        #expect(invite.phase == .joining)
+        pending?.resume(returning: "name")
+        #expect(await join.value == "name")
+        // Still known, for the message after joining
+        #expect(invite.request == nil && invite.otherArrived)
+    }
+
+    @Test func aClosedReaderLeavesNoQuestionBehind() async {
+        let invite = InviteConfirmation()
+        invite.ask(code: code, member: "a")
+        invite.screenClosed(.scan)
+        #expect(invite.request != nil)
+        invite.cancel()
+        invite.ask(code: code, member: "a", source: .scan)
+        invite.screenClosed(.scan)
+        #expect(invite.request == nil)
+        invite.ask(code: code, member: "a", source: .scan)
+        _ = await invite.accept(as: "a", isRecording: false) { _, _ in
+            invite.screenClosed(.scan)
+            #expect(invite.phase == .joining)
+            throw URLError(.timedOut)
+        }
+        #expect(invite.request == nil && invite.phase == .asking)
+    }
 }

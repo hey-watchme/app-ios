@@ -97,4 +97,21 @@ struct NoticeCardTests {
             #expect(queue.items.map(\.id) == [theirs.id] && !queue.saveFailed && !queue.saving)
         }
     }
+
+    @Test func theWelcomeComesFirstAlsoWhenItWasAddedLater() async throws {
+        let grant = try notice(#"{"card":"grant","minutes":30}"#, at: 1)
+        let monthly = try notice(#"{"card":"grant","minutes":1200,"monthly":true}"#, at: 2)
+        let plain = try notice("{}", at: 0)
+        let welcome = try notice(#"{"card":"welcome"}"#, at: 3)
+        let readWelcome = try notice(#"{"card":"welcome"}"#, at: 3, read: true)
+        for (rows, expected) in [([monthly, plain, grant, welcome], [welcome, grant, monthly]),
+                                 ([welcome, plain], [welcome]),
+                                 ([monthly, grant, readWelcome], [grant, monthly]),
+                                 ([plain], [])] {
+            let queue = NoticeCardQueue(fetch: { _ in rows }, markRead: { _, _ in })
+            await queue.load(userId: "u")
+            #expect(queue.items.map(\.id) == expected.map(\.id))
+            #expect(queue.isSettled == expected.isEmpty)
+        }
+    }
 }

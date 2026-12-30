@@ -29,7 +29,7 @@ final class NoticeInbox: ObservableObject {
     @Published private(set) var loading = false
     @Published private(set) var saving = false
     @Published private(set) var loadFailed = false
-    /// What the last write was about, when it failed; empty once it is known to be read.
+    /// What could not be saved as read. Each stays until it is known to be read, whatever else is saved meanwhile.
     @Published private var failed: Set<UUID> = []
     var writeFailed: Bool { !failed.isEmpty }
 
@@ -103,14 +103,13 @@ final class NoticeInbox: ObservableObject {
         guard !targets.isEmpty else { return }
         let token = session
         saving = true
-        failed = []
         do {
             try await write(owner, targets)
             guard token == session else { return }
             setRead(Set(targets.map(\.id)))
         } catch {
             guard token == session else { return }
-            failed = Set(targets.map(\.id))
+            failed.formUnion(targets.map(\.id))
         }
         saving = false
         // Supersede any pre-write fetch and reconcile partial batch failures.

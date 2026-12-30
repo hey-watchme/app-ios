@@ -15,6 +15,11 @@ struct InviteConfirmationView: View {
     let accountEmail: String?
     let onAccept: () -> Void
 
+    static let otherInvite = "別の招待は受け付けていません。この招待の確認が終わってから、もう一度リンクを開くか、QR を読んでください。"
+
+    /// For the toast after joining, two lines at most
+    static let otherInviteAfter = "別の招待は、もう一度開いてください。"
+
     private var isJoining: Bool { invite.phase == .joining }
 
     var body: some View {
@@ -44,6 +49,11 @@ struct InviteConfirmationView: View {
                     }
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                    if invite.otherArrived {
+                        Text(Self.otherInvite)
+                            .font(.footnote)
+                            .foregroundColor(.accentCoral)
+                    }
                     if case .failed(let message, _) = invite.phase {
                         Text(message)
                             .font(.footnote)
@@ -90,6 +100,9 @@ struct InviteConfirmationView: View {
         .background(Color.darkBase.ignoresSafeArea())
         .environment(\.colorScheme, .dark)
         .accessibilityAddTraits(.isModal)
+        .onChange(of: invite.otherArrived) { _, arrived in
+            if arrived { AccessibilityNotification.Announcement(Self.otherInvite).post() }
+        }
     }
 
     private var canAccept: Bool {
